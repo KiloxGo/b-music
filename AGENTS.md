@@ -1,7 +1,4 @@
-# AGENTS.md — `src/core` 网易云 API 基础层：架构说明与 API 逆向扩展指南
-
-`src/core` 由原 `b-music-base-ncm`（api-base）移植而来，以静态库 `core` 编进 B Music，命名空间仍为 `b_music_base_ncm`。本文档覆盖这一层的硬性工程规范、分层架构、网易云音乐 PC 3.x 协议逆向材料以及新增 API 的标准流程。
-
+# AGENTS.md
 ---
 
 ## 1. 硬性工程约束
