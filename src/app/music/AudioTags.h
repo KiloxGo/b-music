@@ -11,6 +11,7 @@ namespace AudioTags {
         std::vector<std::string> artists;
         std::string album;
         std::string cover;
+        std::string comment;
     };
 
     bool write(const std::filesystem::path& source, const std::filesystem::path& target, const Info& info);

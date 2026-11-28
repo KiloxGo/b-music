@@ -23,6 +23,8 @@ namespace Lyrics {
         std::vector<Word> words;
         bool interlude = false;
         bool credit = false;
+        bool duet = false;
+        std::string background;
     };
 
     void poll();

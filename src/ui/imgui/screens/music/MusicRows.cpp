@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/music/MusicRows.h"
+#include "ui/imgui/screens/music/MusicMenus.h"
 #include "ui/imgui/panel/Icon.h"
 #include "app/music/Account.h"
 #include "app/music/Downloads.h"
@@ -185,6 +186,12 @@ namespace MusicRows {
         row.stat = clock(song.durationMs);
         row.song = song.id;
         row.track = std::make_shared<MusicSearch::Song>(song);
+        return row;
+    }
+
+    Row songRow(const MusicSearch::Song& song, std::int64_t source) {
+        Row row = songRow(song);
+        row.source = source;
         return row;
     }
 
@@ -402,7 +409,7 @@ namespace MusicRows {
             heart(item.key, item.song, heartX, cy, blocked);
             limit = heartX - 20.0f;
         }
-        bool slots = item.song > 0 && (item.track || item.remove);
+        bool slots = item.song > 0 && ((item.track && !item.local) || item.remove);
         if (!item.stat.empty()) {
             float statW = UiFont::width(item.stat, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
             float statX = limit - statW;
@@ -413,7 +420,7 @@ namespace MusicRows {
             }
             limit = statX - (slots ? 6.0f : 20.0f);
         }
-        if (item.song > 0 && item.track) {
+        if (item.song > 0 && item.track && !item.local) {
             float downloadX = limit - GLYPH_HIT * 0.5f;
             bool saved = Downloads::downloaded(item.song);
             bool waiting = !saved && Downloads::pending(item.song);
@@ -462,7 +469,9 @@ namespace MusicRows {
         float blockH = 20.0f + (float) (lines - 1) * 20.0f;
         float titleY = y + (h - blockH) * 0.5f;
         const MusicSearch::Song* playing = Player::current();
-        bool active = item.song > 0 && playing != nullptr && playing->id == item.song;
+        bool active = playing != nullptr &&
+                ((item.song > 0 && playing->id == item.song && (!item.local || playing->file == item.track->file)) ||
+                 (item.local && item.track && !item.track->file.empty() && playing->file == item.track->file));
         float titleW = marked(item.title, highlight, textX, titleY, 20.0f, limit - textX, UiWidgets::TEXT_BODY,
                               active ? UiTheme::accentText() : UiTheme::textPrimary(), UiFont::MEDIUM);
         float tagX = textX + titleW + 8.0f;
@@ -542,6 +551,14 @@ namespace MusicRows {
         if (!item.lyric.empty()) {
             marked(item.lyric, highlight, textX, lineY, 18.0f, limit - textX, UiWidgets::TEXT_SMALL,
                    UiTheme::textFaint(), UiFont::MEDIUM);
+        }
+        if (!blocked && NewUi::rightClick && NewUi::hit(x, y, w, h) && (item.track || item.playlist > 0)) {
+            NewUi::rightClick = false;
+            if (item.track) {
+                MusicMenus::song(*item.track, item.source, NewUi::mouseX, NewUi::mouseY);
+            } else {
+                MusicMenus::playlist(item.playlist, item.title, item.detail, NewUi::mouseX, NewUi::mouseY);
+            }
         }
         if (!blocked && !overHeart && !overLink && !overDownload && !overRemove && NewUi::click(x, y, w, h)) {
             double now = ImGui::GetTime();

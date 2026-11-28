@@ -13,6 +13,8 @@
 #include "ui/imgui/screens/album/AlbumPage.h"
 #include "ui/imgui/screens/artist/ArtistPage.h"
 #include "ui/imgui/screens/user/UserPage.h"
+#include "ui/imgui/screens/user/RecordPage.h"
+#include "ui/imgui/screens/music/MusicMenus.h"
 #include "ui/imgui/screens/home/HomePage.h"
 #include "ui/imgui/screens/follow/FollowPage.h"
 #include "ui/imgui/screens/downloads/DownloadsPage.h"
@@ -116,13 +118,22 @@ namespace MainWindow {
             PAGE_CLOUD,
             PAGE_SEARCH,
             PAGE_MV,
-            PAGE_SETTINGS
+            PAGE_SETTINGS,
+            PAGE_LOCAL
         };
         constexpr int PLAYLIST_PAGES = 10000;
         constexpr int DETAIL_PAGES = 1000000;
         constexpr size_t HISTORY_LIMIT = 64;
 
-        enum Detail { DETAIL_SONG, DETAIL_ALBUM, DETAIL_ARTIST, DETAIL_USER, DETAIL_DAILY, DETAIL_EVENT };
+        enum Detail {
+            DETAIL_SONG,
+            DETAIL_ALBUM,
+            DETAIL_ARTIST,
+            DETAIL_USER,
+            DETAIL_DAILY,
+            DETAIL_EVENT,
+            DETAIL_RECORD
+        };
 
         struct Item {
             std::string id;
@@ -141,6 +152,7 @@ namespace MainWindow {
                 {"nav#downloads", Icon::DOWNLOAD, "下载管理", PAGE_DOWNLOADS, ""},
                 {"nav#recent", Icon::HISTORY, "最近播放", PAGE_RECENT, ""},
                 {"nav#collection", Icon::BOOKMARK, "我的收藏", PAGE_COLLECTION, ""},
+                {"nav#local", Icon::FOLDER_OPEN, "本地音乐", PAGE_LOCAL, ""},
                 {"nav#cloud", Icon::CLOUD, "音乐网盘", PAGE_CLOUD, ""},
         };
 
@@ -290,16 +302,17 @@ namespace MainWindow {
         }
 
         bool windowButton(const char* id, SvgIcon::Shape shape, float x, float y, bool danger) {
-            titleControls.push_back({x, y, BUTTON_SIZE, BUTTON_SIZE});
-            bool hovered = NewUi::hit(x, y, BUTTON_SIZE, BUTTON_SIZE);
+            SvgIcon::Cell cell = SvgIcon::cell(x, y, BUTTON_SIZE, TITLE_ICON);
+            titleControls.push_back({cell.x, cell.y, cell.box, cell.box});
+            bool hovered = NewUi::hit(cell.x, cell.y, cell.box, cell.box);
             float response = UiState::motion(id, hovered ? 1.0f : 0.0f, 18.0f);
             if (response > 0.001f) {
-                UiRender::roundRect(x, y, BUTTON_SIZE, BUTTON_SIZE, 7.0f, chromeFill(response));
+                UiRender::roundRect(cell.x, cell.y, cell.box, cell.box, 7.0f, chromeFill(response));
             }
             uint32_t hover = danger ? UiTheme::danger() : UiRender::mix(UiTheme::textPrimary(), 0xFFFFFFFFu, chrome);
             uint32_t tint = chromeInk(hover, response);
-            SvgIcon::draw(shape, x + BUTTON_SIZE * 0.5f, y + BUTTON_SIZE * 0.5f, TITLE_ICON, tint, false, TITLE_STROKE);
-            bool clicked = NewUi::click(x, y, BUTTON_SIZE, BUTTON_SIZE);
+            SvgIcon::draw(shape, cell.cx, cell.cy, cell.icon, tint, false, TITLE_STROKE);
+            bool clicked = NewUi::click(cell.x, cell.y, cell.box, cell.box);
             if (clicked && danger) {
                 UiSound::request(UiSound::RELEASE);
             }
@@ -307,52 +320,56 @@ namespace MainWindow {
         }
 
         void maximizeButton(float x, float y) {
-            titleControls.push_back({x, y, BUTTON_SIZE, BUTTON_SIZE});
-            bool hovered = NewUi::hit(x, y, BUTTON_SIZE, BUTTON_SIZE);
+            SvgIcon::Cell cell = SvgIcon::cell(x, y, BUTTON_SIZE, TITLE_ICON);
+            titleControls.push_back({cell.x, cell.y, cell.box, cell.box});
+            bool hovered = NewUi::hit(cell.x, cell.y, cell.box, cell.box);
             float response = UiState::motion("window#maximize", hovered ? 1.0f : 0.0f, 18.0f);
             if (response > 0.001f) {
-                UiRender::roundRect(x, y, BUTTON_SIZE, BUTTON_SIZE, 7.0f, chromeFill(response));
+                UiRender::roundRect(cell.x, cell.y, cell.box, cell.box, 7.0f, chromeFill(response));
             }
             uint32_t tint = chromeInk(UiRender::mix(UiTheme::textPrimary(), 0xFFFFFFFFu, chrome), response);
-            SvgIcon::draw(layoutMaximized ? SvgIcon::Shape::Restore : SvgIcon::Shape::Square, x + BUTTON_SIZE * 0.5f,
-                          y + BUTTON_SIZE * 0.5f, TITLE_ICON, tint, false, TITLE_STROKE);
-            if (NewUi::click(x, y, BUTTON_SIZE, BUTTON_SIZE)) {
+            SvgIcon::draw(layoutMaximized ? SvgIcon::Shape::Restore : SvgIcon::Shape::Square, cell.cx, cell.cy,
+                          cell.icon, tint, false, TITLE_STROKE);
+            if (NewUi::click(cell.x, cell.y, cell.box, cell.box)) {
                 maximizeRequested = true;
             }
         }
 
         void backButton(float x, float y) {
-            titleControls.push_back({x, y, BUTTON_SIZE, BUTTON_SIZE});
+            SvgIcon::Cell cell = SvgIcon::cell(x, y, BUTTON_SIZE, TITLE_ICON);
+            titleControls.push_back({cell.x, cell.y, cell.box, cell.box});
             bool enabled = canGoBack();
-            bool hovered = enabled && NewUi::hit(x, y, BUTTON_SIZE, BUTTON_SIZE);
+            bool hovered = enabled && NewUi::hit(cell.x, cell.y, cell.box, cell.box);
             float response = UiState::motion("window#back", hovered ? 0.6f : 0.0f, 18.0f);
             if (response > 0.001f) {
-                UiRender::roundRect(x, y, BUTTON_SIZE, BUTTON_SIZE, 7.0f, UiTheme::overlay(Ui::round(16 * response)));
+                UiRender::roundRect(cell.x, cell.y, cell.box, cell.box, 7.0f,
+                                    UiTheme::overlay(Ui::round(16 * response)));
             }
             uint32_t ink = enabled ? UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), response)
                                    : UiTheme::textFaint();
-            SvgIcon::draw(SvgIcon::Shape::ChevronLeft, x + BUTTON_SIZE * 0.5f, y + BUTTON_SIZE * 0.5f, TITLE_ICON, ink,
-                          false, TITLE_STROKE);
+            SvgIcon::draw(SvgIcon::Shape::ChevronLeft, cell.cx, cell.cy, cell.icon, ink, false, TITLE_STROKE);
             if (hovered) {
                 UiCursor::hand();
             }
-            if (enabled && NewUi::click(x, y, BUTTON_SIZE, BUTTON_SIZE)) {
+            if (enabled && NewUi::click(cell.x, cell.y, cell.box, cell.box)) {
                 goBack();
             }
         }
 
         void searchButton(float x, float y) {
-            titleControls.push_back({x, y, BUTTON_SIZE, BUTTON_SIZE});
-            bool hovered = NewUi::hit(x, y, BUTTON_SIZE, BUTTON_SIZE);
+            SvgIcon::Cell cell = SvgIcon::cell(x, y, BUTTON_SIZE, TITLE_ICON);
+            titleControls.push_back({cell.x, cell.y, cell.box, cell.box});
+            bool hovered = NewUi::hit(cell.x, cell.y, cell.box, cell.box);
             float response =
                     UiState::motion("window#search", SearchOverlay::isOpen() ? 1.0f : (hovered ? 0.6f : 0.0f), 18.0f);
             if (response > 0.001f) {
-                UiRender::roundRect(x, y, BUTTON_SIZE, BUTTON_SIZE, 7.0f, UiTheme::overlay(Ui::round(16 * response)));
+                UiRender::roundRect(cell.x, cell.y, cell.box, cell.box, 7.0f,
+                                    UiTheme::overlay(Ui::round(16 * response)));
             }
-            SvgIcon::draw(SvgIcon::Shape::Search, x + BUTTON_SIZE * 0.5f, y + BUTTON_SIZE * 0.5f, TITLE_ICON,
+            SvgIcon::draw(SvgIcon::Shape::Search, cell.cx, cell.cy, cell.icon,
                           UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), response), false,
                           TITLE_STROKE);
-            if (NewUi::click(x, y, BUTTON_SIZE, BUTTON_SIZE)) {
+            if (NewUi::click(cell.x, cell.y, cell.box, cell.box)) {
                 SearchOverlay::toggle();
             }
         }
@@ -367,6 +384,8 @@ namespace MainWindow {
             }
             SearchOverlay::toggle();
         }
+
+        std::int64_t playlistOf(int page);
 
         void navItem(const Item& item, float y, float w, bool blocked) {
             NavItemWidget widget(item.id, Ui::glyph(item.glyph), item.label);
@@ -383,6 +402,11 @@ namespace MainWindow {
             widget.paint();
             if (widget.pressed) {
                 navigate(item.page);
+            }
+            bool listPage = item.page == PAGE_LIKED || (item.page >= PLAYLIST_PAGES && item.page < DETAIL_PAGES);
+            if (listPage && !blocked && NewUi::rightClick && NewUi::hit(ITEM_X, y, w, ITEM_H)) {
+                NewUi::rightClick = false;
+                MusicMenus::playlist(playlistOf(item.page), item.label, std::string(), NewUi::mouseX, NewUi::mouseY);
             }
         }
 
@@ -466,20 +490,22 @@ namespace MainWindow {
         }
 
         void settingsButton(float x, float y) {
-            titleControls.push_back({x, y, BUTTON_SIZE, BUTTON_SIZE});
-            bool hovered = NewUi::hit(x, y, BUTTON_SIZE, BUTTON_SIZE);
+            SvgIcon::Cell cell = SvgIcon::cell(x, y, BUTTON_SIZE, TITLE_ICON);
+            titleControls.push_back({cell.x, cell.y, cell.box, cell.box});
+            bool hovered = NewUi::hit(cell.x, cell.y, cell.box, cell.box);
             float response = UiState::motion("window#settings",
                                              pages.page == PAGE_SETTINGS ? 1.0f : (hovered ? 0.6f : 0.0f), 18.0f);
             if (response > 0.001f) {
-                UiRender::roundRect(x, y, BUTTON_SIZE, BUTTON_SIZE, 7.0f, UiTheme::overlay(Ui::round(16 * response)));
+                UiRender::roundRect(cell.x, cell.y, cell.box, cell.box, 7.0f,
+                                    UiTheme::overlay(Ui::round(16 * response)));
             }
-            SvgIcon::draw(SvgIcon::Shape::Settings, x + BUTTON_SIZE * 0.5f, y + BUTTON_SIZE * 0.5f, TITLE_ICON,
+            SvgIcon::draw(SvgIcon::Shape::Settings, cell.cx, cell.cy, cell.icon,
                           UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), response), false,
                           TITLE_STROKE);
             if (hovered) {
-                ::Page::tooltip("设置", x, y, BUTTON_SIZE, BUTTON_SIZE);
+                ::Page::tooltip("设置", cell.x, cell.y, cell.box, cell.box);
             }
-            if (NewUi::click(x, y, BUTTON_SIZE, BUTTON_SIZE)) {
+            if (NewUi::click(cell.x, cell.y, cell.box, cell.box)) {
                 navigate(PAGE_SETTINGS);
             }
         }
@@ -488,8 +514,7 @@ namespace MainWindow {
             float y = (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f;
             float right = layoutWidth - BUTTON_MARGIN;
             if (chrome < 0.5f) {
-                float chipX = accountChip(right - BUTTON_SIZE * 3.0f - 18.0f, y);
-                settingsButton(chipX - 6.0f - BUTTON_SIZE, y);
+                accountChip(right - BUTTON_SIZE * 3.0f - 18.0f, y);
             }
             if (windowButton("window#minimize", SvgIcon::Shape::Minus, right - BUTTON_SIZE * 3.0f - 8.0f, y, false)) {
                 minimizeRequested = true;
@@ -672,6 +697,11 @@ namespace MainWindow {
                 ShelfPages::drawRecent();
             } else if (pages.page == PAGE_CLOUD) {
                 ShelfPages::drawCloud();
+            } else if (pages.page == PAGE_LOCAL) {
+                if (pages.page != shownPage && !returning) {
+                    ShelfPages::openLocal();
+                }
+                ShelfPages::drawLocal();
             } else if (pages.page == PAGE_SETTINGS) {
                 SettingsScreen::draw();
             } else if (pages.page == PAGE_COLLECTION) {
@@ -709,6 +739,12 @@ namespace MainWindow {
                                 UserPage::open(id);
                             }
                             UserPage::draw(id);
+                            break;
+                        case DETAIL_RECORD:
+                            if (entered) {
+                                RecordPage::open(id);
+                            }
+                            RecordPage::draw(id);
                             break;
                         default: break;
                     }
@@ -930,6 +966,12 @@ namespace MainWindow {
         }
     }
 
+    void showRecord(std::int64_t id) {
+        if (id > 0) {
+            navigate(detailPage(DETAIL_RECORD, id));
+        }
+    }
+
     bool canGoBack() {
         return !history.empty();
     }
@@ -980,6 +1022,7 @@ namespace MainWindow {
                     : kind == DETAIL_USER   ? "user"
                     : kind == DETAIL_DAILY  ? "daily"
                     : kind == DETAIL_EVENT  ? "event"
+                    : kind == DETAIL_RECORD ? "record"
                                             : "song";
         }
         if (pages.page >= PLAYLIST_PAGES) {
@@ -995,6 +1038,7 @@ namespace MainWindow {
             case PAGE_RECENT: return "recent";
             case PAGE_COLLECTION: return "collection";
             case PAGE_CLOUD: return "cloud";
+            case PAGE_LOCAL: return "local";
             case PAGE_SEARCH: return "search";
             case PAGE_MV: return "mv";
             case PAGE_SETTINGS: return "settings";
@@ -1084,12 +1128,12 @@ namespace MainWindow {
             float backX = ::Page::left() - BUTTON_SIZE * 0.5f + TITLE_ICON * 3.0f / 24.0f + TITLE_STROKE * 0.5f;
             backButton(backX, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
             searchButton(backX + BUTTON_SIZE + SEARCH_GAP, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
+            settingsButton(backX + (BUTTON_SIZE + SEARCH_GAP) * 2.0f, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
         }
         if (!Appearance::systemFrameRunning()) {
             windowButtons();
         } else if (lyric < 0.5f) {
-            float chipX = accountChip(layoutWidth - BUTTON_MARGIN, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
-            settingsButton(chipX - 6.0f - BUTTON_SIZE, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
+            accountChip(layoutWidth - BUTTON_MARGIN, (TITLE_HEIGHT - BUTTON_SIZE) * 0.5f);
         }
         if (lyric <= 0.0f) {
             searchShortcut();

@@ -73,6 +73,19 @@ public:
     void itemRun() override;
 };
 
+class SeparatorMenuItem final : public MenuItem {
+public:
+    SeparatorMenuItem() : MenuItem("", 0) {}
+
+    bool itemSeparator() override {
+        return true;
+    }
+
+    bool itemEnabled() override {
+        return false;
+    }
+};
+
 class ActionMenuItem final : public MenuItem, public std::enable_shared_from_this<ActionMenuItem> {
 public:
     std::function<void()> action;

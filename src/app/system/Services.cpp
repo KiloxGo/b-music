@@ -1,16 +1,19 @@
 #include "app/system/Services.h"
 #include "app/music/Account.h"
 #include "app/music/Downloads.h"
+#include "app/music/LocalMusic.h"
 #include "app/music/Login.h"
 #include "app/music/Lyrics.h"
 #include "app/music/MusicApi.h"
 #include "app/music/MusicSearch.h"
 #include "app/player/MvPlayer.h"
 #include "app/player/Player.h"
+#include "app/system/ProxyHttp.h"
 
 namespace Services {
 
     void start() {
+        ProxyHttp::start();
         MusicApi::start();
         Account::start();
         Player::start();
@@ -25,9 +28,11 @@ namespace Services {
         Lyrics::poll();
         MvPlayer::poll();
         Downloads::poll();
+        LocalMusic::poll();
     }
 
     void stop() {
+        LocalMusic::stop();
         Downloads::stop();
         MvPlayer::close();
         Player::stop();

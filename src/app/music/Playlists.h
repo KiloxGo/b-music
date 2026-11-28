@@ -78,5 +78,9 @@ namespace Playlists {
     void publish(std::int64_t id);
     void changeCover(std::int64_t id, const std::filesystem::path& image);
     bool saving(std::int64_t id);
+    void tracks(std::int64_t id, std::function<void(const std::vector<MusicSearch::Song>&)> done);
+    void addTracks(std::int64_t id, const std::vector<std::int64_t>& songs);
+    void removeTracks(std::int64_t id, const std::vector<std::int64_t>& songs);
+    void remove(std::int64_t id);
     void clear();
 }

@@ -48,6 +48,16 @@ namespace SvgIcon {
         float cutRadius;
     };
 
+    struct Cell {
+        float x;
+        float y;
+        float box;
+        float icon;
+        float cx;
+        float cy;
+    };
+
+    Cell cell(float x, float y, float box, float icon);
     void draw(Shape shape, float cx, float cy, float size, uint32_t color, bool filled = false, float stroke = STROKE);
     void draw(Shape shape, float cx, float cy, float size, uint32_t color, bool filled, const Badge& badge,
               uint32_t textColor);

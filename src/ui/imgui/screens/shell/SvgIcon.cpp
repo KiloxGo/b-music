@@ -116,15 +116,6 @@ namespace SvgIcon {
                     R"(" stroke-linecap="round" stroke-linejoin="round">)" + body + "</svg>";
         }
 
-        struct Hint {
-            float x = 0.0f;
-            float y = 0.0f;
-        };
-
-        constexpr float OFFSETS[4] = {-0.375f, -0.125f, 0.125f, 0.375f};
-
-        std::map<std::pair<int, int>, std::pair<Hint, Hint>> morphHints;
-
         struct Composite {
             uint32_t id = 0;
             uint32_t textId = 0;
@@ -143,33 +134,11 @@ namespace SvgIcon {
             return nsvgParse(buffer.data(), "px", 96.0f);
         }
 
-        std::vector<unsigned char> render(NSVGimage* image, int pixels, const Hint& hint) {
+        std::vector<unsigned char> render(NSVGimage* image, int pixels) {
             std::vector<unsigned char> rgba((size_t) pixels * (size_t) pixels * 4, 0);
-            nsvgRasterize(rasterizer, image, hint.x, hint.y, (float) pixels / GRID, rgba.data(), pixels, pixels,
+            nsvgRasterize(rasterizer, image, 0.0f, 0.0f, (float) pixels / GRID, rgba.data(), pixels, pixels,
                           pixels * 4);
             return rgba;
-        }
-
-        Hint sharpest(NSVGimage* image, int pixels) {
-            Hint best;
-            double lowest = -1.0;
-            for (float dx : OFFSETS) {
-                for (float dy : OFFSETS) {
-                    Hint hint{dx, dy};
-                    std::vector<unsigned char> rgba = render(image, pixels, hint);
-                    double score = 0.0;
-                    for (size_t i = 3; i < rgba.size(); i += 4) {
-                        int alpha = rgba[i];
-                        score += (double) alpha * (double) (255 - alpha);
-                    }
-                    score += (std::fabs(dx) + std::fabs(dy)) * 1.0;
-                    if (lowest < 0.0 || score < lowest) {
-                        lowest = score;
-                        best = hint;
-                    }
-                }
-            }
-            return best;
         }
 
         bool ready() {
@@ -179,20 +148,7 @@ namespace SvgIcon {
             return rasterizer != nullptr;
         }
 
-        Hint hintOf(const std::string& text, int pixels) {
-            Hint hint;
-            NSVGimage* image = parse(text);
-            if (image != nullptr && ready()) {
-                hint = sharpest(image, pixels);
-            }
-            if (image != nullptr) {
-                nsvgDelete(image);
-            }
-            return hint;
-        }
-
-        uint32_t rasterize(const std::tuple<int, int, bool, int>& key, const std::string& text, int pixels,
-                           const Hint* fixed = nullptr) {
+        uint32_t rasterize(const std::tuple<int, int, bool, int>& key, const std::string& text, int pixels) {
             auto found = textures.find(key);
             if (found != textures.end()) {
                 return found->second;
@@ -201,8 +157,7 @@ namespace SvgIcon {
             uint32_t id = 0;
             if (image != nullptr) {
                 if (ready()) {
-                    Hint hint = fixed != nullptr ? *fixed : sharpest(image, pixels);
-                    std::vector<unsigned char> rgba = render(image, pixels, hint);
+                    std::vector<unsigned char> rgba = render(image, pixels);
                     id = UiImages::upload(rgba.data(), pixels, pixels);
                 }
                 nsvgDelete(image);
@@ -211,23 +166,13 @@ namespace SvgIcon {
             return id;
         }
 
-        Shape hintBase(Shape shape) {
-            switch (shape) {
-                case Shape::RepeatOne: return Shape::Repeat;
-                case Shape::VolumeLow:
-                case Shape::VolumeMute: return Shape::VolumeHigh;
-                default: return shape;
-            }
-        }
-
         uint32_t texture(Shape shape, int pixels, bool filled, float stroke) {
             std::tuple<int, int, bool, int> key{(int) shape, pixels, filled, strokeKey(pixels, stroke)};
             auto found = textures.find(key);
             if (found != textures.end()) {
                 return found->second;
             }
-            Hint hint = hintOf(source(hintBase(shape), filled, pixels, stroke), pixels);
-            return rasterize(key, source(shape, filled, pixels, stroke), pixels, &hint);
+            return rasterize(key, source(shape, filled, pixels, stroke), pixels);
         }
 
         std::string morphSource(float t, int pixels) {
@@ -282,8 +227,7 @@ namespace SvgIcon {
                 badges[name] = out;
                 return out;
             }
-            Hint hint = hintOf(source(hintBase(shape), filled, pixels, STROKE), pixels);
-            std::vector<unsigned char> icon = render(image, pixels, hint);
+            std::vector<unsigned char> icon = render(image, pixels);
             nsvgDelete(image);
             int textX = (int) std::lround((float) pixels * 0.5f + badge.left * k);
             int textY = (int) std::lround((float) pixels * 0.5f + badge.middle * k - (float) text.height * 0.5f);
@@ -342,6 +286,19 @@ namespace SvgIcon {
         }
     }
 
+    Cell cell(float x, float y, float box, float icon) {
+        float k = UiRender::uiScale * UiRender::pixelScale();
+        if (k <= 0.0f) {
+            return {x, y, box, icon, x + box * 0.5f, y + box * 0.5f};
+        }
+        int iconPixels = std::max(1, (int) std::lround(icon * k));
+        int boxPixels = iconPixels + 2 * std::max(0, (int) std::lround((box * k - (float) iconPixels) * 0.5f));
+        float left = UiRender::snapLayout(x);
+        float top = UiRender::snapLayout(y);
+        float side = (float) boxPixels / k;
+        return {left, top, side, (float) iconPixels / k, left + side * 0.5f, top + side * 0.5f};
+    }
+
     void draw(Shape shape, float cx, float cy, float size, uint32_t color, bool filled, float stroke) {
         float k = UiRender::uiScale * UiRender::pixelScale();
         int pixels = std::max(1, (int) std::lround(size * k));
@@ -384,19 +341,8 @@ namespace SvgIcon {
         if (found != textures.end()) {
             id = found->second;
         } else {
-            std::pair<int, int> hintKey{pixels, strokeKey(pixels, STROKE)};
-            auto known = morphHints.find(hintKey);
-            if (known == morphHints.end()) {
-                known = morphHints
-                                .emplace(hintKey,
-                                         std::make_pair(hintOf(morphSource(0.0f, pixels), pixels),
-                                                        hintOf(morphSource(1.0f, pixels), pixels)))
-                                .first;
-            }
             float f = (float) step / MORPH_STEPS;
-            Hint hint{known->second.first.x + (known->second.second.x - known->second.first.x) * f,
-                      known->second.first.y + (known->second.second.y - known->second.first.y) * f};
-            id = rasterize(key, morphSource(f, pixels), pixels, &hint);
+            id = rasterize(key, morphSource(f, pixels), pixels);
         }
         if (id != 0) {
             place(id, pixels, cx, cy, color);
@@ -412,7 +358,6 @@ namespace SvgIcon {
         }
         releaseBadges();
         textures.clear();
-        morphHints.clear();
         if (rasterizer != nullptr) {
             nsvgDeleteRasterizer(rasterizer);
             rasterizer = nullptr;

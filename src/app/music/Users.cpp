@@ -18,6 +18,41 @@ namespace Users {
         std::unordered_map<std::int64_t, People> followLists;
         std::unordered_map<std::int64_t, People> fanLists;
         int generation = 0;
+        std::unordered_map<std::int64_t, Record> weekRecords;
+        std::unordered_map<std::int64_t, Record> allRecords;
+
+        void loadRecord(std::int64_t id, bool week) {
+            Record& entry = (week ? weekRecords : allRecords)[id];
+            if (entry.loading || !MusicApi::ready()) {
+                return;
+            }
+            entry.loading = true;
+            entry.problem.clear();
+            int serial = generation;
+            MusicApi::request<std::vector<b_music_base_ncm::PlayRecordItem>>(
+                    [id, week](MusicApi::Client& client) { return client.get_user_play_record(id, week); },
+                    [id, week, serial](MusicApi::Result<std::vector<b_music_base_ncm::PlayRecordItem>> result) {
+                        if (serial != generation) {
+                            return;
+                        }
+                        Record& entry = (week ? weekRecords : allRecords)[id];
+                        entry.loading = false;
+                        entry.loaded = true;
+                        if (!result) {
+                            const b_music_base_ncm::Error& error = result.error();
+                            entry.problem = error.code == b_music_base_ncm::Errc::ApiError && !error.message.empty()
+                                    ? error.message
+                                    : MusicApi::describe(error);
+                            return;
+                        }
+                        entry.songs.clear();
+                        entry.counts.clear();
+                        for (const b_music_base_ncm::PlayRecordItem& item : *result) {
+                            entry.songs.push_back(MusicSearch::songFrom(item.song));
+                            entry.counts.push_back(item.play_count);
+                        }
+                    });
+        }
 
         Detail* find(std::int64_t id) {
             auto found = details.find(id);
@@ -237,8 +272,28 @@ namespace Users {
                                 });
     }
 
+    const Record& record(std::int64_t id, bool week) {
+        static const Record empty;
+        if (id <= 0) {
+            return empty;
+        }
+        Record& entry = (week ? weekRecords : allRecords)[id];
+        if (!entry.loaded && !entry.loading && entry.problem.empty()) {
+            loadRecord(id, week);
+        }
+        return entry;
+    }
+
+    void reloadRecord(std::int64_t id, bool week) {
+        if (id > 0) {
+            loadRecord(id, week);
+        }
+    }
+
     void clear() {
         ++generation;
+        weekRecords.clear();
+        allRecords.clear();
         details.clear();
         playlistLists.clear();
         followLists.clear();

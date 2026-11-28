@@ -36,6 +36,14 @@ namespace Users {
         std::string problem;
     };
 
+    struct Record {
+        std::vector<MusicSearch::Song> songs;
+        std::vector<int> counts;
+        bool loading = false;
+        bool loaded = false;
+        std::string problem;
+    };
+
     struct People {
         std::vector<MusicSearch::User> items;
         int offset = 0;
@@ -53,5 +61,7 @@ namespace Users {
     const People& fans(std::int64_t id);
     void moreFans(std::int64_t id);
     void follow(std::int64_t id, bool on);
+    const Record& record(std::int64_t id, bool week);
+    void reloadRecord(std::int64_t id, bool week);
     void clear();
 }

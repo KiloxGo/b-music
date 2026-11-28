@@ -1,8 +1,11 @@
 #include "ui/imgui/screens/shell/Dialog.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
+#include "ui/imgui/screens/shell/Page.h"
 
 #include "ui/imgui/overlay/UiOverlays.h"
+#include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/NewUi.h"
+#include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/panel/UiState.h"
 #include "ui/imgui/panel/UiTheme.h"
@@ -10,13 +13,15 @@
 
 #include "imgui.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
 namespace Dialog {
 
     namespace {
-        constexpr float RADIUS = 14.0f;
+        constexpr float RADIUS = 12.0f;
+        constexpr float TITLE_SIZE = 16.0f;
         constexpr float OPEN_SPEED = 14.0f;
         constexpr float CLOSE_SPEED = 20.0f;
         constexpr float GONE = 0.02f;
@@ -160,6 +165,19 @@ namespace Dialog {
         layer.body = std::move(body);
         layer.closed = std::move(closed);
         UiState::remove(MOTION);
+    }
+
+    bool header(const std::string& id, const std::string& title, float x, float y, float w) {
+        UiRender::textLine(title, x + PAD, y + 18.0f, 24.0f, UiTheme::textPrimary(), UiFont::BOLD, TITLE_SIZE);
+        if (Page::iconButton(id + "#close", Icon::CLOSE, "关闭", x + w - PAD - 22.0f, y + 16.0f)) {
+            close();
+            return true;
+        }
+        return false;
+    }
+
+    float buttonWidth(const std::string& text, int glyph) {
+        return std::max(80.0f, Page::buttonWidth(text, glyph));
     }
 
     void close() {

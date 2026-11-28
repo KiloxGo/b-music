@@ -62,6 +62,7 @@ struct ApiRequestOptions {
   bool need_anti_cheat_token = false;
   bool encrypted_response = false;
   std::vector<std::pair<std::string, std::string>> extra_headers;
+  std::string os;
 };
 
 class HttpClient {

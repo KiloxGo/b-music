@@ -20,7 +20,9 @@ namespace UiFont {
     constexpr int STRONG = 7;
     constexpr int FALLBACK = 8;
     constexpr int MAX_FALLBACKS = 12;
-    constexpr int FAMILY_COUNT = FALLBACK + MAX_FALLBACKS;
+    constexpr int STRONG_FALLBACK = FALLBACK + MAX_FALLBACKS;
+    constexpr int MAX_STRONG_FALLBACKS = 6;
+    constexpr int FAMILY_COUNT = STRONG_FALLBACK + MAX_STRONG_FALLBACKS;
 
     extern ImFont* baseFonts[FAMILY_COUNT];
     extern std::unordered_map<long long, int> fallbackCache;
@@ -91,6 +93,7 @@ namespace UiFont {
     std::string fitEnd(const std::string& text, int family, float size, float available);
     float baselineOffset(const std::string& text, int family, float size);
     float lineBaseline(float y, float h, int family, float size);
+    void setShift(float logical);
     void drawOnBaseline(const std::string& text, float x, float base, uint32_t rgba, int family, float size);
     void drawOnBaselineMasked(const std::string& text, float x, float base, uint32_t rgba, int family, float size,
                               const Mask& mask);

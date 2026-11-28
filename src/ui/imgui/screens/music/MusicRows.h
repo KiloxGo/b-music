@@ -43,6 +43,8 @@ namespace MusicRows {
         std::int64_t albumLink = 0;
         std::int64_t mvLink = 0;
         std::shared_ptr<MusicSearch::Song> track;
+        bool local = false;
+        std::int64_t source = 0;
         std::function<void(float x, float y)> remove;
     };
 
@@ -53,6 +55,7 @@ namespace MusicRows {
     std::string joined(std::initializer_list<std::string> parts);
     std::string counted(int value, const char* unit);
     Row songRow(const MusicSearch::Song& song);
+    Row songRow(const MusicSearch::Song& song, std::int64_t source);
 
     void cover(const std::string& url, float x, float y, float size, float radius, int glyph);
     void prefetch(const std::string& url);

@@ -351,7 +351,13 @@ public:
   Result<bool> share_resource(std::string_view type, std::int64_t id,
                               std::string_view message);
   Result<std::string> batch(std::string_view batch_json);
-  Result<void> notify_music_play_done(std::int64_t id, int duration_sec = 0);
+  Result<bool> post_client_log(std::string_view logs_json);
+  Result<bool> notify_music_play_start(std::int64_t id,
+                                       std::int64_t source_id = 0);
+  Result<bool> notify_music_play_done(std::int64_t id, int played_sec,
+                                      std::string_view end = "playend",
+                                      bool local = false,
+                                      std::int64_t source_id = 0);
 
   Result<crypto::XeapiPublicKey>
   refresh_xeapi_public_key(std::string_view online_api_path = {});

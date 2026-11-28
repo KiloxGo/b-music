@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,8 @@ namespace MusicGrid {
         std::string title;
         std::string detail;
         std::string badge;
+        std::function<void(float x, float y, float size, float radius)> paint;
+        std::function<void(float x, float y)> menu;
     };
 
     constexpr float STATUS_H = 56.0f;

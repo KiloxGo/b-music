@@ -11,6 +11,15 @@
 
 #include <algorithm>
 
+namespace {
+    constexpr float ROW_H = 32.0f;
+    constexpr float SEPARATOR_H = 9.0f;
+
+    float heightOf(MenuItem& item) {
+        return item.itemSeparator() ? SEPARATOR_H : ROW_H;
+    }
+}
+
 ContextMenu::ContextMenu(const std::string& id) : Widget(id), openChild(-1), minWidth(120.0f), drawn(false) {}
 
 ContextMenu& ContextMenu::fill(const MenuItems& next) {
@@ -44,7 +53,11 @@ float ContextMenu::menuWidth() {
 }
 
 float ContextMenu::menuHeight() {
-    return items.size() * 32.0f + 8.0f;
+    float total = 8.0f;
+    for (const auto& item : items) {
+        total += heightOf(*item);
+    }
+    return total;
 }
 
 bool ContextMenu::covers(float mx, float my) {
@@ -67,10 +80,18 @@ void ContextMenu::paint() {
 void ContextMenu::paintRows(float rowsX, float rowsY, float rowsW) {
     bool overChild = openChild >= 0 && child != nullptr && child->covers(NewUi::mouseX, NewUi::mouseY);
     MenuItems snapshot = items;
+    float ry = rowsY - ROW_H;
+    float nextY = rowsY;
     for (size_t index = 0; index < snapshot.size(); index++) {
         int i = (int) index;
         MenuItem& item = *snapshot[index];
-        float ry = rowsY + i * 32.0f;
+        ry = nextY;
+        nextY += heightOf(item);
+        if (item.itemSeparator()) {
+            UiRender::hLine(rowsX + 10.0f, rowsX + rowsW - 10.0f, ry + SEPARATOR_H * 0.5f, UiTheme::divider());
+            item.place(rowsX, ry, rowsW, SEPARATOR_H);
+            continue;
+        }
         item.place(rowsX, ry, rowsW, 32.0f);
         bool enabled = item.itemEnabled();
         bool rowHover = !blocked && !overChild && enabled && NewUi::hit(rowsX, ry, rowsW, 32.0f);
@@ -132,7 +153,11 @@ void ContextMenu::paintChild(float rowsX, float rowsY, float rowsW) {
     if (childX + childW > limitX - 6.0f) {
         childX = rowsX - childW - 4.0f;
     }
-    float childY = UiRender::clamp(rowsY + openChild * 32.0f - 4.0f, 6.0f, std::max(6.0f, limitY - childH - 6.0f));
+    float offset = 0.0f;
+    for (int i = 0; i < openChild && i < (int) items.size(); i++) {
+        offset += heightOf(*items[(size_t) i]);
+    }
+    float childY = UiRender::clamp(rowsY + offset - 4.0f, 6.0f, std::max(6.0f, limitY - childH - 6.0f));
     float open = UiState::motionFrom(id + "#child" + std::to_string(openChild), 1.0f, 14.0f, 0.0f);
     float savedAlpha = UiRender::alphaMul;
     UiRender::alphaMul = savedAlpha * open;

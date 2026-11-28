@@ -3,7 +3,6 @@
 #include "app/music/Account.h"
 #include "app/music/Login.h"
 #include "ui/imgui/screens/shell/Dialog.h"
-#include "ui/imgui/screens/shell/Logo.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/shell/Segments.h"
 
@@ -43,9 +42,7 @@ namespace LoginDialog {
         const char* const EMAIL = "login#email";
         const char* const EMAIL_PASSWORD = "login#emailPassword";
         constexpr float WIDTH = 360.0f;
-        constexpr float PAD = 28.0f;
-        constexpr float ICON = 44.0f;
-        constexpr float TITLE = 26.0f;
+        constexpr float PAD = Dialog::PAD;
         constexpr float FIELD = 30.0f;
         constexpr float GAP = 10.0f;
         constexpr float NOTE = 18.0f;
@@ -519,15 +516,7 @@ namespace LoginDialog {
             float left = x + PAD;
             float width = w - 2.0f * PAD;
             float cx = x + w * 0.5f;
-            float cy = y + PAD;
-            if (draw) {
-                Logo::draw(cx - ICON * 0.5f, cy, ICON);
-            }
-            cy += ICON + 12.0f;
-            if (draw) {
-                Page::centredText("登录网易云音乐", cx, cy, TITLE, UiTheme::textPrimary(), Page::TITLE_SIZE);
-            }
-            cy += TITLE + 16.0f;
+            float cy = y + Dialog::HEADER;
             if (draw) {
                 segments(cx, cy, working);
             }
@@ -587,12 +576,12 @@ namespace LoginDialog {
                 submit();
             }
             Dialog::resize(DIALOG, WIDTH, UiState::motion("login#height", heightOf(), 18.0f));
+            if (Dialog::header(DIALOG, "登录网易云音乐", x, y, w)) {
+                return;
+            }
             UiRender::scissor(x, y, w, h);
             layout(x, y, w, true);
             UiRender::unscissor();
-            if (Page::iconButton("login#close", Icon::CLOSE, "关闭", x + w - 40.0f, y + 12.0f)) {
-                Dialog::close();
-            }
         }
     }
 

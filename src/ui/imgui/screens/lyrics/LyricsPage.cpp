@@ -245,6 +245,9 @@ namespace LyricsPage {
         }
 
         void heart(const MusicSearch::Song& song, float cx, float cy, bool blocked) {
+            if (song.id <= 0) {
+                return;
+            }
             bool liked = Library::likes(song.id);
             float x = cx - 15.0f;
             float y = cy - 15.0f;
@@ -269,19 +272,19 @@ namespace LyricsPage {
         void closeButton(bool blocked) {
             float x = 14.0f;
             float y = (MainWindow::TITLE_HEIGHT - CLOSE_SIZE) * 0.5f;
-            MainWindow::claimTitle(x, y, CLOSE_SIZE, CLOSE_SIZE);
-            bool hovered = !blocked && NewUi::hit(x, y, CLOSE_SIZE, CLOSE_SIZE);
+            SvgIcon::Cell cell = SvgIcon::cell(x, y, CLOSE_SIZE, 18.0f);
+            MainWindow::claimTitle(cell.x, cell.y, cell.box, cell.box);
+            bool hovered = !blocked && NewUi::hit(cell.x, cell.y, cell.box, cell.box);
             float lit = UiState::motion("lyrics#close", hovered ? 1.0f : 0.0f, 18.0f);
             if (lit > 0.01f) {
-                UiRender::roundRect(x, y, CLOSE_SIZE, CLOSE_SIZE, 8.0f, white(0.12f * lit));
+                UiRender::roundRect(cell.x, cell.y, cell.box, cell.box, 8.0f, white(0.12f * lit));
             }
-            SvgIcon::draw(SvgIcon::Shape::ChevronDown, x + CLOSE_SIZE * 0.5f, y + CLOSE_SIZE * 0.5f, 18.0f,
-                          white(0.62f + 0.38f * lit));
+            SvgIcon::draw(SvgIcon::Shape::ChevronDown, cell.cx, cell.cy, cell.icon, white(0.62f + 0.38f * lit));
             if (hovered) {
                 UiCursor::hand();
-                Page::tooltip("收起", x, y, CLOSE_SIZE, CLOSE_SIZE);
+                Page::tooltip("收起", cell.x, cell.y, cell.box, cell.box);
             }
-            if (!blocked && NewUi::click(x, y, CLOSE_SIZE, CLOSE_SIZE)) {
+            if (!blocked && NewUi::click(cell.x, cell.y, cell.box, cell.box)) {
                 UiSound::request(UiSound::TICK);
                 close();
             }

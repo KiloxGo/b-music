@@ -6,6 +6,7 @@
 #include "app/system/Config.h"
 #include "app/system/Paths.h"
 #include "app/system/Platform.h"
+#include "app/system/ProxyHttp.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/NewUi.h"
 #include "ui/imgui/panel/UiCommon.h"
@@ -44,7 +45,14 @@ namespace SettingsScreen {
         constexpr float NAV_ITEM_H = 30.0f;
         constexpr float NAV_STEP = 32.0f;
 
-        enum Section { SECTION_PLAYBACK, SECTION_LYRICS, SECTION_DOWNLOADS, SECTION_LOOK, SECTION_ABOUT };
+        enum Section {
+            SECTION_PLAYBACK,
+            SECTION_LYRICS,
+            SECTION_DOWNLOADS,
+            SECTION_NETWORK,
+            SECTION_LOOK,
+            SECTION_ABOUT
+        };
 
         struct Tab {
             int section;
@@ -52,11 +60,9 @@ namespace SettingsScreen {
             const char* label;
         };
 
-        const Tab TABS[] = {{SECTION_PLAYBACK, Icon::PLAY, "播放"},
-                            {SECTION_LYRICS, Icon::LYRICS, "歌词"},
-                            {SECTION_DOWNLOADS, Icon::DOWNLOAD, "下载"},
-                            {SECTION_LOOK, Icon::PALETTE, "外观"},
-                            {SECTION_ABOUT, Icon::INFO, "关于"}};
+        const Tab TABS[] = {{SECTION_PLAYBACK, Icon::PLAY, "播放"},      {SECTION_LYRICS, Icon::LYRICS, "歌词"},
+                            {SECTION_DOWNLOADS, Icon::DOWNLOAD, "下载"}, {SECTION_NETWORK, Icon::EXTERNAL, "网络"},
+                            {SECTION_LOOK, Icon::PALETTE, "外观"},       {SECTION_ABOUT, Icon::INFO, "关于"}};
 
         PageTransition sections(SECTION_PLAYBACK);
 
@@ -163,6 +169,13 @@ namespace SettingsScreen {
                         Lyrics::reload();
                     },
                     y, blocked);
+        }
+
+        void networkRows(float y, bool blocked) {
+            Page::label("境外服务使用系统代理", y);
+            toggle(
+                    "settings#systemProxy", [] { return ProxyHttp::enabled(); },
+                    [](bool on) { ProxyHttp::setEnabled(on); }, y, blocked);
         }
 
         std::string folderText() {
@@ -307,6 +320,7 @@ namespace SettingsScreen {
             switch (section) {
                 case SECTION_LYRICS: cardPage("settings#lyrics", 2, covered, lyricsRows); break;
                 case SECTION_DOWNLOADS: cardPage("settings#downloads", 4, covered, downloadRows); break;
+                case SECTION_NETWORK: cardPage("settings#network", 1, covered, networkRows); break;
                 case SECTION_LOOK: cardPage("settings#look", 5, covered, lookRows); break;
                 case SECTION_ABOUT: cardPage("settings#about", 3, covered, aboutRows); break;
                 default: cardPage("settings#playback", 3, covered, playbackRows); break;

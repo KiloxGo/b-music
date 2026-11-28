@@ -61,3 +61,7 @@ bool MenuItem::itemIcon(float cx, float cy, uint32_t tint) {
 void MenuItem::itemIdle() {}
 
 void MenuItem::itemRun() {}
+
+bool MenuItem::itemSeparator() {
+    return false;
+}

@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-class HttpStream;
+class ByteSource;
 
 class MediaSession {
 public:
@@ -26,6 +26,7 @@ public:
     MediaSession(const MediaSession&) = delete;
     MediaSession& operator=(const MediaSession&) = delete;
 
+    static std::string local(const std::string& path);
     static void retire(std::shared_ptr<MediaSession> session);
     static void reap(bool wait);
 
@@ -65,7 +66,7 @@ private:
     bool wantVideo = false;
     double startAt = 0.0;
 
-    std::unique_ptr<HttpStream> stream;
+    std::unique_ptr<ByteSource> stream;
     std::unique_ptr<Decoder> decoder;
 
     mutable std::mutex ringLock;

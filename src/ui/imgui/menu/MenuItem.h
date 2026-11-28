@@ -22,6 +22,7 @@ public:
     virtual int itemGlyph();
     virtual bool itemDanger();
     virtual bool itemEnabled();
+    virtual bool itemSeparator();
     virtual std::vector<std::shared_ptr<MenuItem>> itemChildren();
     virtual float itemTrailWidth();
     virtual void itemTrail(bool hovered);

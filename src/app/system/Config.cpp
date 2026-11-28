@@ -1,6 +1,5 @@
 #include "app/system/Config.h"
-#include "app/system/Files.h"
-#include "app/system/Paths.h"
+#include "app/system/Store.h"
 
 #include <optional>
 #include <string>
@@ -8,6 +7,8 @@
 namespace Config {
 
     namespace {
+        const char* const STORE_NAME = "Config";
+
         nlohmann::json doc;
         bool loaded = false;
         bool empty = false;
@@ -16,7 +17,7 @@ namespace Config {
     nlohmann::json& data() {
         if (!loaded) {
             loaded = true;
-            std::optional<std::string> stored = Files::read(Paths::configFile());
+            std::optional<std::string> stored = Store::load(STORE_NAME);
             empty = !stored.has_value();
             if (stored) {
                 doc = nlohmann::json::parse(*stored, nullptr, false);
@@ -34,6 +35,6 @@ namespace Config {
     }
 
     bool save() {
-        return Files::write(Paths::configFile(), data().dump(2));
+        return Store::save(STORE_NAME, data().dump(), true);
     }
 }

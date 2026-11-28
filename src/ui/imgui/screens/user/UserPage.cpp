@@ -9,10 +9,12 @@
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/account/LoginDialog.h"
 #include "ui/imgui/screens/music/MusicGrid.h"
+#include "ui/imgui/screens/music/MusicMenus.h"
 #include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
 #include "ui/imgui/screens/shell/Segments.h"
+#include "ui/imgui/screens/user/RecordPage.h"
 
 #include <algorithm>
 #include <string>
@@ -127,6 +129,7 @@ namespace UserPage {
                 card.title = playlist.name;
                 card.detail = MusicRows::counted(playlist.tracks, "首");
                 card.badge = MusicRows::amount(playlist.plays);
+                card.menu = MusicMenus::playlistOpener(playlist.id, playlist.name, playlist.creator);
                 cards.push_back(std::move(card));
             }
             return cards;
@@ -172,6 +175,15 @@ namespace UserPage {
             busy = people->loading || people->more;
         } else {
             cards = playlistCards(tab == TAB_COLLECTED ? lists.collected : lists.created);
+            if (tab == TAB_CREATED) {
+                MusicGrid::Card rank;
+                rank.key = "record";
+                rank.title = self(id) ? "我的听歌排行" : "听歌排行";
+                rank.detail =
+                        detail.listened > 0 ? "累计听歌 " + std::to_string(detail.listened) + " 首" : std::string();
+                rank.paint = RecordPage::paintCover;
+                cards.insert(cards.begin(), std::move(rank));
+            }
             problem = lists.problem;
             busy = lists.loading || lists.more;
         }
@@ -199,10 +211,12 @@ namespace UserPage {
         if (clicked >= 0) {
             if (people != nullptr) {
                 MainWindow::showUser(people->items[(size_t) clicked].id);
+            } else if (tab == TAB_CREATED && clicked == 0) {
+                MainWindow::showRecord(id);
             } else {
                 const std::vector<MusicSearch::Playlist>& items =
                         tab == TAB_COLLECTED ? lists.collected : lists.created;
-                MainWindow::showPlaylist(items[(size_t) clicked].id);
+                MainWindow::showPlaylist(items[(size_t) (tab == TAB_CREATED ? clicked - 1 : clicked)].id);
             }
         }
         float footY = bodyY + gridH;

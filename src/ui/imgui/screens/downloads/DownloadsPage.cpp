@@ -439,6 +439,7 @@ namespace DownloadsPage {
         for (const Task* task : items) {
             if (task->state == State::Done) {
                 finished.push_back(task->song);
+                finished.back().file = task->path;
             }
         }
         if (items.empty()) {

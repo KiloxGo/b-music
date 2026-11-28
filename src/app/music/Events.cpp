@@ -172,14 +172,16 @@ namespace Events {
     }
 
     void publish(const std::string& message, std::int64_t song, std::function<void(bool)> done) {
+        share(song > 0 ? "song" : "noresource", song, message, std::move(done));
+    }
+
+    void share(const std::string& type, std::int64_t id, const std::string& message, std::function<void(bool)> done) {
         if (state.posting || !MusicApi::ready()) {
             return;
         }
         state.posting = true;
         MusicApi::request<bool>(
-                [message, song](MusicApi::Client& client) {
-                    return client.share_resource(song > 0 ? "song" : "noresource", song, message);
-                },
+                [type, id, message](MusicApi::Client& client) { return client.share_resource(type, id, message); },
                 [done = std::move(done)](MusicApi::Result<bool> result) {
                     state.posting = false;
                     bool ok = result && *result;

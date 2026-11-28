@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/player/ByteSource.h"
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -10,21 +12,21 @@
 #include <thread>
 #include <vector>
 
-class HttpStream {
+class HttpStream : public ByteSource {
 public:
     HttpStream(std::string url, std::int64_t expected);
-    ~HttpStream();
+    ~HttpStream() override;
     HttpStream(const HttpStream&) = delete;
     HttpStream& operator=(const HttpStream&) = delete;
 
     static void purge();
 
-    int read(std::uint8_t* buffer, int size);
-    std::int64_t seek(std::int64_t offset, int whence);
-    std::int64_t size();
-    float buffered();
-    bool failed();
-    void abort();
+    int read(std::uint8_t* buffer, int size) override;
+    std::int64_t seek(std::int64_t offset, int whence) override;
+    std::int64_t size() override;
+    float buffered() override;
+    bool failed() override;
+    void abort() override;
 
 private:
     struct Transfer;

@@ -1,7 +1,10 @@
 #include "app/player/MediaSession.h"
+#include "app/player/FileStream.h"
 #include "app/player/HttpStream.h"
 
 extern "C" {
+#include <filesystem>
+#include <string_view>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/channel_layout.h>
@@ -15,6 +18,7 @@ extern "C" {
 #include <cstring>
 
 namespace {
+    constexpr const char* LOCAL_PREFIX = "file:";
     constexpr int IO_BUFFER = 64 * 1024;
     constexpr double RING_SECONDS = 2.0;
     constexpr size_t MAX_FRAMES = 6;
@@ -125,6 +129,10 @@ static void quiet() {
     }
 }
 
+std::string MediaSession::local(const std::string& path) {
+    return LOCAL_PREFIX + path;
+}
+
 MediaSession::MediaSession(std::string url, std::int64_t size, int sampleRate, bool video, double start)
     : url(std::move(url)),
       expected(size),
@@ -134,7 +142,12 @@ MediaSession::MediaSession(std::string url, std::int64_t size, int sampleRate, b
     quiet();
     ring.assign((size_t) (rate * RING_SECONDS) * 2, 0.0f);
     clockBase = startAt;
-    stream = std::make_unique<HttpStream>(this->url, expected);
+    if (this->url.rfind(LOCAL_PREFIX, 0) == 0) {
+        std::string local = this->url.substr(std::string_view(LOCAL_PREFIX).size());
+        stream = std::make_unique<FileStream>(std::filesystem::path(std::u8string(local.begin(), local.end())));
+    } else {
+        stream = std::make_unique<HttpStream>(this->url, expected);
+    }
     worker = std::thread([this] { run(); });
 }
 

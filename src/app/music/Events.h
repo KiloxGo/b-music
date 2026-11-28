@@ -60,5 +60,6 @@ namespace Events {
     void like(std::int64_t id, bool on);
     std::string link(const Item& item);
     void publish(const std::string& message, std::int64_t song, std::function<void(bool)> done);
+    void share(const std::string& type, std::int64_t id, const std::string& message, std::function<void(bool)> done);
     void clear();
 }

@@ -337,6 +337,138 @@ namespace Playlists {
                 });
     }
 
+    void tracks(std::int64_t id, std::function<void(const std::vector<MusicSearch::Song>&)> done) {
+        if (id <= 0 || !MusicApi::ready()) {
+            return;
+        }
+        MusicApi::request<std::vector<MusicSearch::Song>>(
+                [id](MusicApi::Client& client) -> MusicApi::Result<std::vector<MusicSearch::Song>> {
+                    auto detail = client.get_playlist_detail(id);
+                    if (!detail) {
+                        return detail.error();
+                    }
+                    std::vector<MusicSearch::Song> out;
+                    if (detail->track_ids.empty()) {
+                        for (const b_music_base_ncm::MusicDetail& track : detail->tracks) {
+                            out.push_back(MusicSearch::songFrom(track));
+                        }
+                        return out;
+                    }
+                    for (size_t from = 0; from < detail->track_ids.size(); from += BATCH) {
+                        size_t to = std::min(detail->track_ids.size(), from + BATCH);
+                        std::vector<std::int64_t> ids(detail->track_ids.begin() + (std::ptrdiff_t) from,
+                                                      detail->track_ids.begin() + (std::ptrdiff_t) to);
+                        auto batch = client.get_songs_detail(ids);
+                        if (!batch) {
+                            return batch.error();
+                        }
+                        std::unordered_map<std::int64_t, const b_music_base_ncm::MusicDetail*> byId;
+                        for (const b_music_base_ncm::MusicDetail& track : *batch) {
+                            byId.emplace(track.song_id, &track);
+                        }
+                        for (std::int64_t track : ids) {
+                            auto found = byId.find(track);
+                            if (found != byId.end()) {
+                                out.push_back(MusicSearch::songFrom(*found->second));
+                            }
+                        }
+                    }
+                    return out;
+                },
+                [done = std::move(done)](MusicApi::Result<std::vector<MusicSearch::Song>> result) {
+                    if (!result) {
+                        Notices::add(Notices::Kind::Failed, MusicApi::describe(result.error()), 3000);
+                        return;
+                    }
+                    if (result->empty()) {
+                        Notices::add(Notices::Kind::Info, "歌单里还没有歌曲", 2000);
+                        return;
+                    }
+                    done(*result);
+                });
+    }
+
+    void addTracks(std::int64_t id, const std::vector<std::int64_t>& songs) {
+        if (id <= 0 || songs.empty() || !MusicApi::ready()) {
+            return;
+        }
+        MusicApi::request<bool>(
+                [id, songs](MusicApi::Client& client) { return client.manipulate_playlist_tracks(id, songs, true); },
+                [id](MusicApi::Result<bool> result) {
+                    if (result && *result) {
+                        Notices::add(Notices::Kind::Done, "已收藏到歌单", 2000);
+                        if (find(id) != nullptr) {
+                            open(id);
+                        }
+                        return;
+                    }
+                    Notices::add(Notices::Kind::Failed,
+                                 !result ? MusicApi::describe(result.error())
+                                         : std::string("收藏失败，歌曲可能已在歌单里"),
+                                 3000);
+                });
+    }
+
+    void removeTracks(std::int64_t id, const std::vector<std::int64_t>& songs) {
+        if (id <= 0 || songs.empty() || !MusicApi::ready()) {
+            return;
+        }
+        MusicApi::request<bool>(
+                [id, songs](MusicApi::Client& client) { return client.manipulate_playlist_tracks(id, songs, false); },
+                [id, songs](MusicApi::Result<bool> result) {
+                    if (!result || !*result) {
+                        Notices::add(Notices::Kind::Failed,
+                                     !result ? MusicApi::describe(result.error()) : std::string("删除失败，请稍后重试"),
+                                     3000);
+                        return;
+                    }
+                    Notices::add(Notices::Kind::Done, "已从歌单中删除", 2000);
+                    Detail* entry = find(id);
+                    if (entry == nullptr) {
+                        return;
+                    }
+                    auto gone = [&songs](std::int64_t song) {
+                        return std::find(songs.begin(), songs.end(), song) != songs.end();
+                    };
+                    size_t before = entry->tracks.size();
+                    entry->tracks.erase(
+                            std::remove_if(entry->tracks.begin(), entry->tracks.end(),
+                                           [&gone](const MusicSearch::Song& song) { return gone(song.id); }),
+                            entry->tracks.end());
+                    size_t removedResolved = 0;
+                    for (size_t i = 0; i < entry->resolved && i < entry->trackIds.size(); i++) {
+                        if (gone(entry->trackIds[i])) {
+                            removedResolved++;
+                        }
+                    }
+                    entry->trackIds.erase(std::remove_if(entry->trackIds.begin(), entry->trackIds.end(), gone),
+                                          entry->trackIds.end());
+                    entry->resolved -= std::min(entry->resolved, removedResolved);
+                    entry->trackCount = std::max(0, entry->trackCount - (int) (before - entry->tracks.size()));
+                });
+    }
+
+    void remove(std::int64_t id) {
+        if (id <= 0 || !MusicApi::ready()) {
+            return;
+        }
+        MusicApi::request<bool>(
+                [id](MusicApi::Client& client) {
+                    std::int64_t ids[] = {id};
+                    return client.delete_playlists(ids);
+                },
+                [](MusicApi::Result<bool> result) {
+                    if (result && *result) {
+                        Notices::add(Notices::Kind::Done, "歌单已删除", 2000);
+                        Library::refresh();
+                        return;
+                    }
+                    Notices::add(Notices::Kind::Failed,
+                                 !result ? MusicApi::describe(result.error()) : std::string("删除失败，请稍后重试"),
+                                 3000);
+                });
+    }
+
     void clear() {
         ++generation;
         savingIds.clear();

@@ -374,8 +374,11 @@ namespace UiFont {
     std::vector<std::string> fallbackFonts = {"msyh.ttc#1",   "msyh.ttf",     "segoeui.ttf",  "YuGothM.ttc",
                                               "meiryo.ttc",   "malgun.ttf",   "LeelawUI.ttf", "Nirmala.ttf",
                                               "seguiemj.ttf", "seguisym.ttf", "cambria.ttc#1"};
+    const std::vector<std::string> strongFallbackFonts = {"malgunbd.ttf", "YuGothB.ttc",  "meiryob.ttc",
+                                                          "LeelaUIb.ttf", "NirmalaB.ttf", "segoeuib.ttf"};
 #else
     std::vector<std::string> fallbackFonts = systemFallbacks();
+    const std::vector<std::string> strongFallbackFonts;
 #endif
 #ifdef IMGUI_ENABLE_FREETYPE
     unsigned int loaderFlags = ImGuiFreeTypeLoaderFlags_LightHinting;
@@ -387,6 +390,7 @@ namespace UiFont {
     float gamma = 0.0f;
     float textScale = 1.0f;
     static int fallbackCount = 0;
+    static int strongFallbackCount = 0;
     static int activeSubpixel = SUBPIXEL_OFF;
 
     namespace {
@@ -632,6 +636,16 @@ namespace UiFont {
                 baseFonts[FALLBACK + fallbackCount++] = font;
             }
         }
+        strongFallbackCount = 0;
+        for (const std::string& spec : strongFallbackFonts) {
+            if (strongFallbackCount >= MAX_STRONG_FALLBACKS) {
+                break;
+            }
+            ImFont* font = fromSystem(spec, fallbackLoaderFlags);
+            if (font != nullptr) {
+                baseFonts[STRONG_FALLBACK + strongFallbackCount++] = font;
+            }
+        }
         std::copy(std::begin(baseFonts), std::end(baseFonts), std::begin(defaultFonts));
     }
 
@@ -722,6 +736,11 @@ namespace UiFont {
     static bool isFallback(ImFont* font) {
         for (int i = 0; i < fallbackCount; i++) {
             if (baseFonts[FALLBACK + i] == font) {
+                return true;
+            }
+        }
+        for (int i = 0; i < strongFallbackCount; i++) {
+            if (baseFonts[STRONG_FALLBACK + i] == font) {
                 return true;
             }
         }
@@ -903,6 +922,12 @@ namespace UiFont {
         return std::ceil(value - 0.5f - 0.001f);
     }
 
+    static float verticalShift = 0.0f;
+
+    void setShift(float logical) {
+        verticalShift = logical;
+    }
+
     namespace {
         struct ActiveMask {
             bool on = false;
@@ -994,7 +1019,8 @@ namespace UiFont {
             ImU32 col = lcd ? IM_COL32(alpha, alpha, alpha, alpha) : RenderUtil::imColor(color);
             bool snapped = std::fabs(extraScale - 1.0f) < 0.001f;
             float pen = x;
-            float top = snapped ? snapPixel(y * scale) / scale : y;
+            float shift = verticalShift * UiRender::uiScale;
+            float top = snapped ? snapPixel((y - shift) * scale) / scale + shift : y;
             for (char32_t c : text) {
                 const ImFontGlyph* glyph = baked->FindGlyph((ImWchar) (c <= IM_UNICODE_CODEPOINT_MAX ? c : 0xFFFD));
                 if (glyph == nullptr) {
@@ -1297,7 +1323,15 @@ namespace UiFont {
         ImFont* font = baseOf(family);
         if (font != nullptr && !canDisplay(font, c)) {
             bool plain = c <= 0xFFFF;
-            for (int i = 0; i < fallbackCount; i++) {
+            if (family == STRONG) {
+                for (int i = 0; i < strongFallbackCount; i++) {
+                    if (canDisplay(baseFonts[STRONG_FALLBACK + i], c)) {
+                        result = STRONG_FALLBACK + i;
+                        break;
+                    }
+                }
+            }
+            for (int i = 0; i < fallbackCount && result == family; i++) {
                 if (plain && FALLBACK + i == emojiFamily) {
                     continue;
                 }

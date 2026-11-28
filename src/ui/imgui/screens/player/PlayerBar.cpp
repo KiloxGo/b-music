@@ -277,7 +277,7 @@ namespace PlayerBar {
             }
             float commentX = qualityX - HEART_BOX * 0.5f - HEART_GAP - ICON_SIZE * 1.15f * 0.5f;
             float heartX = commentX - HEART_BOX - HEART_GAP;
-            if (heartX - HIT * 0.5f < start) {
+            if (song.id <= 0 || heartX - HIT * 0.5f < start) {
                 return;
             }
             if (MusicRows::commentButton("player#comment", commentX, cy, HEART_BOX / 1.15f, blocked,

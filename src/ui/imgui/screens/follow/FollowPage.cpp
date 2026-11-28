@@ -65,18 +65,11 @@ namespace FollowPage {
         constexpr float SECTION_H = 28.0f;
         constexpr float SECTION_SIZE = 16.0f;
         constexpr float LOAD_AHEAD = 800.0f;
-        constexpr float DIALOG_W = 540.0f;
-        constexpr float BOX_MARGIN = 22.0f;
-        constexpr float BOX_TOP = 68.0f;
-        constexpr float TEXT_H = 128.0f;
+        constexpr float DIALOG_W = 520.0f;
+        constexpr float BOX_H = 140.0f;
+        constexpr float TOOL_GAP = 10.0f;
         constexpr float TOOL_HIT = 28.0f;
-        constexpr float MUSIC_ROW_H = 68.0f;
-        constexpr float MUSIC_BUTTON = 40.0f;
-        constexpr float BOX_H = 6.0f + TEXT_H + 2.0f + TOOL_HIT + 8.0f + MUSIC_ROW_H;
-        constexpr float SEND_GAP = 22.0f;
-        constexpr float SEND_W = 160.0f;
-        constexpr float SEND_H = 40.0f;
-        constexpr float DIALOG_H = BOX_TOP + BOX_H + SEND_GAP + SEND_H + 26.0f;
+        constexpr float DIALOG_H = Dialog::HEADER + BOX_H + TOOL_GAP + TOOL_HIT + 20.0f + Dialog::FOOTER;
         constexpr float EMOJI_CELL = 36.0f;
         constexpr float EMOJI_PAD = 8.0f;
         constexpr float EMOJI_MAX_H = 168.0f;
@@ -92,7 +85,14 @@ namespace FollowPage {
 
         std::unordered_map<std::string, Wrapped> wraps;
         std::unordered_map<std::int64_t, Events::Item> opened;
-        std::optional<MusicSearch::Song> attached;
+        struct Attachment {
+            std::string type;
+            std::int64_t id = 0;
+            std::string name;
+            std::string artists;
+        };
+
+        std::optional<Attachment> attached;
         bool emojiOpen = false;
         float emojiScroll = 0.0f;
         float emojiButtonX = 0.0f;
@@ -408,7 +408,7 @@ namespace FollowPage {
                             std::string label = song.name + (song.artists.empty() ? "" : "  " + song.artists);
                             items.push_back(ActionMenuItem::make(
                                     label, i == 0 && Player::current() != nullptr ? Icon::PLAY : Icon::MUSIC,
-                                    [song] { attached = song; }));
+                                    [song] { attached = Attachment{"song", song.id, song.name, song.artists}; }));
                         }
                         return items;
                     },
@@ -483,66 +483,70 @@ namespace FollowPage {
             return false;
         }
 
-        void musicRow(float x, float y, float w, bool blocked) {
-            float buttonY = y + (MUSIC_ROW_H - MUSIC_BUTTON) * 0.5f;
+        void musicTool(float x, float y, float w, bool blocked) {
+            float cy = y + TOOL_HIT * 0.5f;
             if (attached) {
-                MusicRows::cover(attached->cover, x, buttonY, MUSIC_BUTTON, 8.0f, Icon::MUSIC);
-                float textX = x + MUSIC_BUTTON + 12.0f;
-                float room = std::max(0.0f, x + w - textX - 40.0f);
-                UiRender::textLine(UiFont::fitEnd(attached->name, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, room), textX,
-                                   buttonY + 1.0f, 20.0f, UiTheme::textPrimary(), UiFont::MEDIUM,
+                UiWidgets::icon(Ui::glyph(Icon::LIST_MUSIC), x + 8.0f, cy, UiTheme::accentText(), 13.0f);
+                float textX = x + 22.0f;
+                float room = std::max(0.0f, x + w - textX - 28.0f);
+                std::string name = UiFont::fitEnd(attached->name, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, room);
+                UiRender::textLine(name, textX, y, TOOL_HIT, UiTheme::textPrimary(), UiFont::MEDIUM,
                                    UiWidgets::TEXT_CONTROL);
-                UiRender::textLine(UiFont::fitEnd(attached->artists, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, room),
-                                   textX, buttonY + 21.0f, 18.0f, UiTheme::textMuted(), UiFont::MEDIUM,
-                                   UiWidgets::TEXT_SMALL);
-                if (MusicRows::glyphButton("follow#publish#unmusic", Icon::CLOSE, "移除", x + w - 16.0f,
-                                           y + MUSIC_ROW_H * 0.5f, 11.0f, UiTheme::textFaint(), UiTheme::textPrimary(),
-                                           true, blocked)) {
+                float nameW = UiFont::width(name, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+                float artistX = textX + nameW + 6.0f;
+                float artistRoom = std::max(0.0f, x + w - artistX - 28.0f);
+                std::string artists =
+                        UiFont::fitEnd(attached->artists, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, artistRoom);
+                if (!artists.empty() && artistRoom > 12.0f) {
+                    UiRender::textLine(artists, artistX, y, TOOL_HIT, UiTheme::textMuted(), UiFont::MEDIUM,
+                                       UiWidgets::TEXT_SMALL);
+                }
+                float closeX = std::min(
+                        x + w, artistX + UiFont::width(artists, UiFont::MEDIUM, UiWidgets::TEXT_SMALL) + 16.0f);
+                if (MusicRows::glyphButton("follow#publish#unmusic", Icon::CLOSE, "移除", closeX, cy, 10.0f,
+                                           UiTheme::textFaint(), UiTheme::textPrimary(), true, blocked)) {
                     attached.reset();
                 }
                 return;
             }
-            bool hovered = !blocked && NewUi::hit(x, buttonY, w, MUSIC_BUTTON);
+            const std::string label = "添加音乐";
+            float labelW = UiFont::width(label, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            float hitW = 8.0f + 13.0f + 6.0f + labelW + 8.0f;
+            bool hovered = !blocked && NewUi::hit(x, y, hitW, TOOL_HIT);
             float lit = UiState::motion("follow#publish#music#hover", hovered ? 1.0f : 0.0f, 20.0f);
-            UiRender::roundRect(x, buttonY, MUSIC_BUTTON, MUSIC_BUTTON, 8.0f,
-                                UiTheme::overlay(14 + Ui::round(10 * lit)));
-            UiWidgets::icon(Ui::glyph(Icon::LIST_MUSIC), x + MUSIC_BUTTON * 0.5f, buttonY + MUSIC_BUTTON * 0.5f,
-                            UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit), 14.0f);
-            UiRender::textLine("给动态配上音乐", x + MUSIC_BUTTON + 12.0f, y, MUSIC_ROW_H,
-                               UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit), UiFont::BOLD,
+            if (lit > 0.01f) {
+                UiRender::roundRect(x, y, hitW, TOOL_HIT, 7.0f, UiTheme::overlay(Ui::round(16 * lit)));
+            }
+            uint32_t ink = UiRender::mix(UiTheme::textMuted(), UiTheme::textPrimary(), lit);
+            UiWidgets::icon(Ui::glyph(Icon::LIST_MUSIC), x + 8.0f + 6.5f, cy, ink, 13.0f);
+            UiRender::textLine(label, x + 8.0f + 13.0f + 6.0f, y, TOOL_HIT, ink, UiFont::MEDIUM,
                                UiWidgets::TEXT_CONTROL);
             if (hovered) {
                 UiCursor::hand();
             }
-            if (!blocked && NewUi::click(x, buttonY, w, MUSIC_BUTTON)) {
+            if (!blocked && NewUi::click(x, y, hitW, TOOL_HIT)) {
                 UiSound::request(UiSound::TICK);
-                songMenu(x, buttonY + MUSIC_BUTTON + 4.0f);
+                songMenu(x, y + TOOL_HIT + 4.0f);
             }
         }
 
         void publishBody(float x, float y, float w, float h) {
-            (void) h;
-            const std::string title = "发动态";
-            float titleW = UiFont::width(title, UiFont::BOLD, 18.0f);
-            UiRender::textLine(title, x + (w - titleW) * 0.5f, y + 22.0f, 30.0f, UiTheme::textPrimary(), UiFont::BOLD,
-                               18.0f);
-            if (::Page::iconButton("follow#publish#close", Icon::CLOSE, "关闭", x + w - 42.0f, y + 16.0f)) {
+            if (Dialog::header(DIALOG, "发动态", x, y, w)) {
                 emojiOpen = false;
-                Dialog::close();
                 return;
             }
             bool blocked = emojiOpen;
-            float boxX = x + BOX_MARGIN;
-            float boxW = w - BOX_MARGIN * 2.0f;
-            float boxY = y + BOX_TOP;
-            UiRender::roundRect(boxX, boxY, boxW, BOX_H, 12.0f, UiTheme::surfaceRaised());
+            float boxX = x + Dialog::PAD;
+            float boxW = w - Dialog::PAD * 2.0f;
+            float boxY = y + Dialog::HEADER;
+            UiRender::roundRect(boxX, boxY, boxW, BOX_H, 8.0f, UiTheme::surfaceRaised());
             if (UiInput::isFocused(INPUT)) {
-                UiRender::outline(boxX, boxY, boxW, BOX_H, 12.0f, UiTheme::border(UiTheme::outlineSoft()));
+                UiRender::outline(boxX, boxY, boxW, BOX_H, 8.0f, UiTheme::border(UiTheme::outlineSoft()));
             }
-            TextArea::draw(INPUT, boxX + 4.0f, boxY + 6.0f, boxW - 8.0f, TEXT_H, "一起聊聊音乐吧", Events::MAX_LENGTH,
-                           blocked, false);
-            float toolY = boxY + 6.0f + TEXT_H + 2.0f;
-            emojiButtonX = boxX + 12.0f;
+            TextArea::draw(INPUT, boxX + 4.0f, boxY + 6.0f, boxW - 8.0f, BOX_H - 12.0f, "一起聊聊音乐吧",
+                           Events::MAX_LENGTH, blocked, false);
+            float toolY = boxY + BOX_H + TOOL_GAP;
+            emojiButtonX = boxX - 4.0f;
             emojiButtonY = toolY;
             if (tool("follow#publish#emoji", Icon::SMILE, "表情", emojiButtonX, emojiButtonY, emojiOpen, false)) {
                 emojiOpen = !emojiOpen;
@@ -551,27 +555,27 @@ namespace FollowPage {
             int remaining = std::max(0, Events::MAX_LENGTH - UiInput::utf8Length(UiInput::get(INPUT)));
             std::string counter = std::to_string(remaining);
             float counterW = UiFont::width(counter, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
-            UiRender::textLine(counter, boxX + boxW - 16.0f - counterW, toolY, TOOL_HIT,
+            UiRender::textLine(counter, boxX + boxW - counterW, toolY, TOOL_HIT,
                                remaining == 0 ? UiTheme::danger() : UiTheme::textFaint(), UiFont::MEDIUM,
                                UiWidgets::TEXT_SMALL);
-            float dividerY = toolY + TOOL_HIT + 8.0f;
-            UiRender::hLine(boxX, boxX + boxW, dividerY, UiTheme::rowDivider(UiTheme::outlineSoft()));
-            musicRow(boxX + 16.0f, dividerY, boxW - 32.0f, blocked);
+            float musicX = emojiButtonX + TOOL_HIT + 6.0f;
+            musicTool(musicX, toolY, std::max(0.0f, boxX + boxW - counterW - 16.0f - musicX), blocked);
             std::string text = Ui::trim(UiInput::get(INPUT));
             bool posting = Events::feed().posting;
             bool ready = !posting && (!text.empty() || attached.has_value());
             const std::string send = posting ? "发布中" : "发布";
-            float sendY = boxY + BOX_H + SEND_GAP;
+            float sendW = Dialog::buttonWidth("发布中");
             float savedAlpha = UiRender::alphaMul;
             if (!ready) {
                 UiRender::alphaMul = savedAlpha * 0.45f;
             }
-            bool pressed = ::Page::button("follow#publish#send", send, x + (w - SEND_W) * 0.5f, sendY, SEND_W, true,
-                                          !ready || blocked, 0, SEND_H);
+            bool pressed = ::Page::button("follow#publish#send", send, x + w - Dialog::PAD - sendW,
+                                          y + h - Dialog::FOOTER, sendW, true, !ready || blocked, 0, Dialog::BUTTON_H);
             UiRender::alphaMul = savedAlpha;
             if (pressed && ready) {
-                std::int64_t song = attached ? attached->id : 0;
-                Events::publish(text, song, [](bool ok) {
+                std::string type = attached ? attached->type : std::string("noresource");
+                std::int64_t resource = attached ? attached->id : 0;
+                Events::share(type, resource, text, [](bool ok) {
                     if (ok) {
                         UiInput::set(INPUT, "");
                         attached.reset();
@@ -593,6 +597,26 @@ namespace FollowPage {
             Shelf::recent();
             Dialog::open(DIALOG, DIALOG_W, DIALOG_H, publishBody, [] { emojiOpen = false; });
             UiInput::focus(INPUT, Events::MAX_LENGTH);
+        }
+    }
+
+    void shareSong(const MusicSearch::Song& song) {
+        if (song.id <= 0) {
+            return;
+        }
+        openPublish();
+        if (Account::signedIn()) {
+            attached = Attachment{"song", song.id, song.name, song.artists};
+        }
+    }
+
+    void sharePlaylist(std::int64_t id, const std::string& name, const std::string& creator) {
+        if (id <= 0) {
+            return;
+        }
+        openPublish();
+        if (Account::signedIn()) {
+            attached = Attachment{"playlist", id, name, creator};
         }
     }
 

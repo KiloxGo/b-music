@@ -21,6 +21,8 @@ namespace Player {
 
     void play(const std::vector<MusicSearch::Song>& songs, size_t index);
     void jump(size_t index);
+    void playNext(const std::vector<MusicSearch::Song>& songs);
+    void playNow(const MusicSearch::Song& song);
     void remove(size_t index);
     void clear();
     void toggle();

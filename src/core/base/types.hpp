@@ -288,6 +288,8 @@ struct LyricLine {
   bool unsynced = false;
   bool interlude = false;
   float alpha = 0.25f;
+  bool duet = false;
+  std::string background_lyric;
 };
 
 struct DailySigninResult {

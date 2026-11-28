@@ -1107,7 +1107,7 @@ CloudMusicClient::get_user_play_record(std::int64_t uid, bool week_only) {
   data["type"] = week_only ? 1 : 0;
 
   const auto opts = make_endpoint_options("/api/v1/play/record", data.dump(),
-                                          EncryptionMode::Weapi, false);
+                                          default_crypto_, false);
   BMN_TRY_ASSIGN(const auto resp, http_.api_request(opts));
   BMN_TRY_ASSIGN(const auto doc,
                  parse_response_json(resp, "get_user_play_record"));

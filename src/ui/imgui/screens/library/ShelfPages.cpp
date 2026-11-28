@@ -1,15 +1,21 @@
 #include "ui/imgui/screens/library/ShelfPages.h"
+#include "app/music/LocalMusic.h"
 #include "app/music/Shelf.h"
 #include "app/player/Player.h"
 #include "ui/imgui/panel/Icon.h"
 #include "ui/imgui/panel/UiFont.h"
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/panel/UiTheme.h"
+#include "ui/imgui/panel/UiCommon.h"
+#include "ui/imgui/panel/UiSound.h"
+#include "ui/imgui/panel/UiState.h"
+#include "ui/imgui/panel/UiCursor.h"
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/music/MusicGrid.h"
 #include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/menu/MenuItems.h"
 #include "ui/imgui/panel/NewUi.h"
+#include "ui/imgui/screens/shell/Dialog.h"
 #include "ui/imgui/screens/shell/FileDialog.h"
 #include "ui/imgui/screens/shell/MainWindow.h"
 #include "ui/imgui/screens/shell/Page.h"
@@ -329,5 +335,174 @@ namespace ShelfPages {
         if (cloud.problem.empty() && scroll.offset + (bottom - top) > contentH - LOAD_AHEAD) {
             Shelf::moreCloud();
         }
+    }
+
+    namespace {
+        constexpr const char* FOLDER_DIALOG = "local#folders";
+        constexpr float FOLDER_W = 420.0f;
+        constexpr float FOLDER_ROW = 36.0f;
+        constexpr float FOLDER_GAP = 4.0f;
+        constexpr float CHECK_SIZE = 16.0f;
+
+        std::vector<LocalMusic::Folder> pendingFolders;
+        std::vector<MusicRows::Row> localRows;
+        int localRevision = -1;
+
+        float folderHeight() {
+            return Dialog::HEADER + FOLDER_GAP + (float) pendingFolders.size() * FOLDER_ROW + 20.0f + Dialog::FOOTER;
+        }
+
+        void checkBox(float x, float cy, bool checked, float lit) {
+            float y = cy - CHECK_SIZE * 0.5f;
+            if (checked) {
+                UiRender::roundRect(x, y, CHECK_SIZE, CHECK_SIZE, 4.0f, UiTheme::accent());
+                UiWidgets::icon(Ui::glyph(Icon::CHECK), x + CHECK_SIZE * 0.5f, cy, UiTheme::onAccent(), 10.0f);
+            } else {
+                UiRender::outline(x, y, CHECK_SIZE, CHECK_SIZE, 4.0f,
+                                  UiRender::mix(UiTheme::textFaint(), UiTheme::textSecondary(), lit));
+            }
+        }
+
+        void folderRow(size_t index, float x, float y, float w) {
+            LocalMusic::Folder& folder = pendingFolders[index];
+            std::string id = "local#folder#" + std::to_string(index);
+            float cy = y + FOLDER_ROW * 0.5f;
+            float removeX = x + w - 10.0f;
+            bool overRemove = folder.custom && NewUi::hit(removeX - 14.0f, cy - 14.0f, 28.0f, 28.0f);
+            bool hovered = !overRemove && NewUi::hit(x, y, w, FOLDER_ROW);
+            float lit = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
+            checkBox(x, cy, folder.checked, lit);
+            float textX = x + CHECK_SIZE + 12.0f;
+            float room = std::max(0.0f, (folder.custom ? removeX - 20.0f : x + w) - textX);
+            UiRender::textLine(UiFont::fitEnd(folder.label, UiFont::MEDIUM, UiWidgets::TEXT_CONTROL, room), textX, y,
+                               FOLDER_ROW, UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit),
+                               UiFont::MEDIUM, UiWidgets::TEXT_CONTROL);
+            if (folder.custom &&
+                MusicRows::glyphButton(id + "#remove", Icon::CLOSE, "移除", removeX, cy, 11.0f, UiTheme::textFaint(),
+                                       UiTheme::textPrimary(), true, false)) {
+                pendingFolders.erase(pendingFolders.begin() + (std::ptrdiff_t) index);
+                Dialog::resize(FOLDER_DIALOG, FOLDER_W, folderHeight());
+                return;
+            }
+            if (hovered) {
+                UiCursor::hand();
+                if (NewUi::click(x, y, w, FOLDER_ROW)) {
+                    UiSound::request(UiSound::TICK);
+                    folder.checked = !folder.checked;
+                }
+            }
+        }
+
+        void addFolders(const std::vector<std::filesystem::path>& paths) {
+            for (const std::filesystem::path& path : paths) {
+                std::u8string text = path.u8string();
+                LocalMusic::Folder folder = LocalMusic::custom(std::string(text.begin(), text.end()));
+                bool known = std::any_of(pendingFolders.begin(), pendingFolders.end(),
+                                         [&](const LocalMusic::Folder& item) { return item.key == folder.key; });
+                if (!known) {
+                    pendingFolders.push_back(std::move(folder));
+                }
+            }
+            if (Dialog::isOpen(FOLDER_DIALOG)) {
+                Dialog::resize(FOLDER_DIALOG, FOLDER_W, folderHeight());
+            }
+        }
+
+        void folderBody(float x, float y, float w, float h) {
+            if (Dialog::header(FOLDER_DIALOG, "选择本地文件夹", x, y, w)) {
+                return;
+            }
+            float left = x + Dialog::PAD;
+            float width = w - Dialog::PAD * 2.0f;
+            for (size_t i = 0; i < pendingFolders.size(); i++) {
+                folderRow(i, left, y + Dialog::HEADER + FOLDER_GAP + (float) i * FOLDER_ROW, width);
+            }
+            float buttonY = y + h - Dialog::FOOTER;
+            const std::string add = "添加文件夹";
+            if (Page::button("local#folders#add", add, left, buttonY, Dialog::buttonWidth(add, Icon::FOLDER_PLUS),
+                             false, false, Icon::FOLDER_PLUS, Dialog::BUTTON_H)) {
+                FileDialog::openFolder("选择要扫描的文件夹", addFolders);
+            }
+            const std::string confirm = "确认";
+            float confirmW = Dialog::buttonWidth(confirm);
+            if (Page::button("local#folders#confirm", confirm, left + width - confirmW, buttonY, confirmW, true, false,
+                             0, Dialog::BUTTON_H)) {
+                LocalMusic::apply(pendingFolders);
+                localRevision = -1;
+                Dialog::close();
+            }
+        }
+
+        void openFolders() {
+            pendingFolders = LocalMusic::folders();
+            Dialog::open(FOLDER_DIALOG, FOLDER_W, folderHeight(), folderBody);
+        }
+
+        void syncLocalRows() {
+            if (localRevision == LocalMusic::revision()) {
+                return;
+            }
+            localRevision = LocalMusic::revision();
+            localRows.clear();
+            const std::vector<MusicSearch::Song>& songs = LocalMusic::songs();
+            const std::vector<std::int64_t>& sizes = LocalMusic::sizes();
+            localRows.reserve(songs.size());
+            for (size_t i = 0; i < songs.size(); i++) {
+                MusicRows::Row row = MusicRows::songRow(songs[i]);
+                row.key = "local#" + std::to_string(i);
+                row.local = true;
+                if (i < sizes.size() && songs[i].durationMs <= 0) {
+                    row.stat = amount(sizes[i]);
+                }
+                localRows.push_back(std::move(row));
+            }
+        }
+    }
+
+    void openLocal() {
+        LocalMusic::refresh();
+    }
+
+    void drawLocal() {
+        float left = Page::left();
+        float right = Page::right();
+        float width = right - left;
+        float top = Page::top();
+        float bottom = MainWindow::contentBottom();
+        syncLocalRows();
+        const std::vector<MusicSearch::Song>& songs = LocalMusic::songs();
+        bool busy = LocalMusic::scanning();
+        float listOffset = TITLE_H + TITLE_GAP;
+        bool footer = busy || localRows.empty();
+        float contentH = listOffset + (float) localRows.size() * MusicRows::ROW_H + MusicGrid::footerHeight(footer) +
+                MainWindow::contentInset();
+        Page::Scroll scroll("local", top, bottom, contentH, left, width);
+        bool blocked = scroll.begin();
+        float y = top - scroll.offset;
+        if (y + TITLE_H > top) {
+            float playX = heading("本地音乐", songs.empty() ? std::string() : std::to_string(songs.size()) + " 首",
+                                  left, right, y, songs, "local", blocked);
+            const std::string choose = "选择目录";
+            float chooseW = Page::buttonWidth(choose, Icon::FOLDER_OPEN);
+            float chooseX = playX - 10.0f - chooseW;
+            float buttonY = y + (TITLE_H - BUTTON_H) * 0.5f;
+            if (Page::button("local#choose", choose, chooseX, buttonY, chooseW, false, blocked, Icon::FOLDER_OPEN,
+                             BUTTON_H)) {
+                openFolders();
+            }
+            if (Page::iconButton("local#refresh", Icon::REFRESH, "重新扫描", chooseX - 10.0f - 28.0f,
+                                 y + (TITLE_H - 28.0f) * 0.5f, blocked || busy)) {
+                LocalMusic::refresh();
+            }
+        }
+        float listY = y + listOffset;
+        rows(localRows, songs, left, listY, width, top, bottom, blocked);
+        float footY = listY + (float) localRows.size() * MusicRows::ROW_H;
+        if (MusicGrid::footer("local#status", std::string(), busy && localRows.empty(), localRows.empty(),
+                              LocalMusic::scanned() ? "没有找到本地音乐" : std::string(), left, right, footY,
+                              blocked)) {
+            LocalMusic::refresh();
+        }
+        scroll.end();
     }
 }

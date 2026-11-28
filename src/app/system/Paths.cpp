@@ -69,7 +69,4 @@ namespace Paths {
         return dataDirectory() / "themes";
     }
 
-    std::filesystem::path configFile() {
-        return dataDirectory() / "config.json";
-    }
 }

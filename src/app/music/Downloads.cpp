@@ -1,12 +1,14 @@
 #include "app/music/Downloads.h"
 #include "app/music/AudioTags.h"
+#include "app/music/LocalTags.h"
 #include "app/music/MusicApi.h"
+#include "app/music/NcmFile.h"
+#include "app/music/SongJson.h"
 #include "app/player/Player.h"
 #include "app/system/Config.h"
-#include "app/system/Files.h"
 #include "app/system/Notices.h"
-#include "app/system/Paths.h"
 #include "app/system/Platform.h"
+#include "app/system/Store.h"
 #include "app/system/TaskThreads.h"
 
 #include <curl/curl.h>
@@ -18,8 +20,10 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace Downloads {
@@ -70,47 +74,11 @@ namespace Downloads {
             return std::string(text.begin(), text.end());
         }
 
-        std::filesystem::path record() {
-            return Paths::dataDirectory() / "downloads.json";
-        }
+        constexpr const char* RECORD_STORE = "Downloads";
 
         Task* find(std::uint64_t id) {
             auto found = std::find_if(list.begin(), list.end(), [id](const Task& task) { return task.id == id; });
             return found == list.end() ? nullptr : &*found;
-        }
-
-        nlohmann::json songJson(const MusicSearch::Song& song) {
-            return {{"id", song.id},
-                    {"name", song.name},
-                    {"artists", song.artists},
-                    {"artistIds", song.artistIds},
-                    {"artistNames", song.artistNames},
-                    {"translation", song.translation},
-                    {"album", song.album},
-                    {"albumId", song.albumId},
-                    {"mvId", song.mvId},
-                    {"cover", song.cover},
-                    {"durationMs", song.durationMs}};
-        }
-
-        MusicSearch::Song songOf(const nlohmann::json& data) {
-            MusicSearch::Song song;
-            song.id = data.value("id", (std::int64_t) 0);
-            song.name = data.value("name", std::string());
-            song.artists = data.value("artists", std::string());
-            if (data.contains("artistIds") && data["artistIds"].is_array()) {
-                song.artistIds = data["artistIds"].get<std::vector<std::int64_t>>();
-            }
-            if (data.contains("artistNames") && data["artistNames"].is_array()) {
-                song.artistNames = data["artistNames"].get<std::vector<std::string>>();
-            }
-            song.translation = data.value("translation", std::string());
-            song.album = data.value("album", std::string());
-            song.albumId = data.value("albumId", (std::int64_t) 0);
-            song.mvId = data.value("mvId", (std::int64_t) 0);
-            song.cover = data.value("cover", std::string());
-            song.durationMs = data.value("durationMs", (std::int64_t) 0);
-            return song;
         }
 
         void save() {
@@ -119,21 +87,163 @@ namespace Downloads {
                 if (task.state != State::Done) {
                     continue;
                 }
-                items.push_back({{"song", songJson(task.song)},
+                items.push_back({{"song", SongJson::write(task.song)},
                                  {"path", task.path},
                                  {"size", task.total},
                                  {"quality", task.quality},
                                  {"finished", task.finished}});
             }
-            Files::write(record(), items.dump());
+            Store::save(RECORD_STORE, items.dump(), true);
         }
 
-        void load() {
-            if (loaded) {
+        std::string pathKey(const std::string& path) {
+            std::string key = toUtf8(fromUtf8(path).lexically_normal());
+#ifdef _WIN32
+            std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return (char) std::tolower(c); });
+#endif
+            return key;
+        }
+
+        std::string folded(const std::string& text) {
+            std::string out;
+            for (unsigned char c : text) {
+                if (c >= 0x80 || std::isalnum(c)) {
+                    out += (char) std::tolower(c);
+                }
+            }
+            return out;
+        }
+
+        int estimate(const std::string& extension, std::int64_t size, std::int64_t durationMs) {
+            if (extension == ".flac") {
+                return durationMs > 0 && size * 8 / durationMs > 1600 ? (int) Player::Quality::Hires
+                                                                      : (int) Player::Quality::Lossless;
+            }
+            if (durationMs <= 0) {
+                return (int) Player::Quality::Exhigh;
+            }
+            std::int64_t kbps = size * 8 / durationMs;
+            int low = extension == ".m4a" ? 128 : 160;
+            int high = extension == ".m4a" ? 208 : 256;
+            return kbps < low     ? (int) Player::Quality::Standard
+                    : kbps < high ? (int) Player::Quality::Higher
+                                  : (int) Player::Quality::Exhigh;
+        }
+
+        std::int64_t epochOf(std::filesystem::file_time_type time) {
+            auto delta = time - std::filesystem::file_time_type::clock::now();
+            auto moment = std::chrono::system_clock::now() +
+                    std::chrono::duration_cast<std::chrono::system_clock::duration>(delta);
+            return std::chrono::duration_cast<std::chrono::milliseconds>(moment.time_since_epoch()).count();
+        }
+
+        void refill(std::uint64_t id, const MusicSearch::Song& found) {
+            Task* target = find(id);
+            if (target == nullptr) {
                 return;
             }
-            loaded = true;
-            std::optional<std::string> text = Files::read(record());
+            target->song = found;
+            save();
+        }
+
+        void identify(std::uint64_t id) {
+            Task* task = find(id);
+            if (task == nullptr || task->song.name.empty()) {
+                return;
+            }
+            if (task->song.id > 0) {
+                std::int64_t song = task->song.id;
+                MusicApi::request<b_music_base_ncm::MusicDetail>(
+                        [song](MusicApi::Client& client) { return client.get_song_detail(song); },
+                        [id](MusicApi::Result<b_music_base_ncm::MusicDetail> result) {
+                            if (result) {
+                                refill(id, MusicSearch::songFrom(*result));
+                            }
+                        });
+                return;
+            }
+            std::string keywords = task->song.name;
+            if (!task->song.artists.empty()) {
+                keywords += " " + task->song.artists;
+            }
+            MusicSearch::Song wanted = task->song;
+            MusicApi::request<b_music_base_ncm::MusicSearchResult>(
+                    [keywords](MusicApi::Client& client) {
+                        return client.cloud_search(keywords, b_music_base_ncm::SearchType::Song, 5);
+                    },
+                    [id, wanted](MusicApi::Result<b_music_base_ncm::MusicSearchResult> result) {
+                        if (!result) {
+                            return;
+                        }
+                        for (const auto& detail : result->songs) {
+                            MusicSearch::Song found = MusicSearch::songFrom(detail);
+                            if (folded(found.name) != folded(wanted.name)) {
+                                continue;
+                            }
+                            bool sameArtist = wanted.artistNames.empty();
+                            for (const std::string& mine : wanted.artistNames) {
+                                for (const std::string& theirs : found.artistNames) {
+                                    sameArtist = sameArtist || folded(mine) == folded(theirs);
+                                }
+                            }
+                            if (sameArtist) {
+                                refill(id, found);
+                                return;
+                            }
+                        }
+                    });
+        }
+
+        void adopt() {
+            std::filesystem::path dir = folder();
+            std::error_code error;
+            if (!std::filesystem::is_directory(dir, error)) {
+                return;
+            }
+            std::unordered_set<std::string> known;
+            for (const Task& task : list) {
+                if (!task.path.empty()) {
+                    known.insert(pathKey(task.path));
+                }
+            }
+            bool added = false;
+            std::filesystem::directory_iterator it(dir, std::filesystem::directory_options::skip_permission_denied,
+                                                   error);
+            for (; !error && it != std::filesystem::directory_iterator(); it.increment(error)) {
+                const std::filesystem::directory_entry& entry = *it;
+                std::error_code status;
+                std::string extension = entry.path().extension().string();
+                std::transform(extension.begin(), extension.end(), extension.begin(),
+                               [](unsigned char c) { return (char) std::tolower(c); });
+                if (!entry.is_regular_file(status) ||
+                    (extension != ".mp3" && extension != ".flac" && extension != ".m4a")) {
+                    continue;
+                }
+                std::string path = toUtf8(entry.path());
+                if (known.count(pathKey(path)) != 0) {
+                    continue;
+                }
+                Task task;
+                task.id = nextId++;
+                task.song = LocalTags::read(entry.path());
+                task.path = path;
+                task.total = task.done = (std::int64_t) entry.file_size(status);
+                task.quality = estimate(extension, task.total, task.song.durationMs);
+                task.finished = epochOf(entry.last_write_time(status));
+                task.state = State::Done;
+                list.push_back(std::move(task));
+                added = true;
+            }
+            if (!added) {
+                return;
+            }
+            std::stable_sort(list.begin(), list.end(),
+                             [](const Task& a, const Task& b) { return a.finished < b.finished; });
+            save();
+        }
+
+        void readRecord() {
+            std::optional<std::string> text = Store::load(RECORD_STORE);
             if (!text) {
                 return;
             }
@@ -147,7 +257,7 @@ namespace Downloads {
                 }
                 Task task;
                 task.id = nextId++;
-                task.song = songOf(item["song"]);
+                task.song = SongJson::read(item["song"]);
                 task.path = item.value("path", std::string());
                 task.total = item.value("size", (std::int64_t) 0);
                 task.done = task.total;
@@ -157,6 +267,20 @@ namespace Downloads {
                 std::error_code error;
                 if (task.song.id > 0 && !task.path.empty() && std::filesystem::exists(fromUtf8(task.path), error)) {
                     list.push_back(std::move(task));
+                }
+            }
+        }
+
+        void load() {
+            if (loaded) {
+                return;
+            }
+            loaded = true;
+            readRecord();
+            adopt();
+            for (const Task& task : list) {
+                if (task.state == State::Done && (task.song.id <= 0 || task.song.cover.empty())) {
+                    identify(task.id);
                 }
             }
         }
@@ -409,7 +533,9 @@ namespace Downloads {
                             info.artists.push_back(task->song.artists);
                         }
                         info.album = task->song.album;
-                        std::filesystem::path path = target(task->song, extensionOf(*result));
+                        std::string extension = extensionOf(*result);
+                        info.comment = NcmFile::describe(task->song, extension == "flac" ? "flac" : "mp3", result->br);
+                        std::filesystem::path path = target(task->song, extension);
                         if (!threads) {
                             threads = std::make_unique<TaskThreads>();
                         }
@@ -520,6 +646,16 @@ namespace Downloads {
         load();
         return std::any_of(list.begin(), list.end(),
                            [song](const Task& task) { return task.song.id == song && task.state == State::Done; });
+    }
+
+    std::string pathOf(std::int64_t song) {
+        load();
+        for (const Task& task : list) {
+            if (task.song.id == song && task.state == State::Done && !task.path.empty()) {
+                return task.path;
+            }
+        }
+        return std::string();
     }
 
     bool pending(std::int64_t song) {

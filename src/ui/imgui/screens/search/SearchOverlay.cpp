@@ -1,4 +1,7 @@
 #include "ui/imgui/screens/search/SearchOverlay.h"
+#include "app/system/Notices.h"
+#include "app/music/MusicApi.h"
+#include "app/music/Links.h"
 #include "ui/imgui/panel/Icon.h"
 #include "app/music/MusicSearch.h"
 #include "app/player/Player.h"
@@ -29,6 +32,42 @@
 namespace SearchOverlay {
 
     namespace {
+        constexpr size_t PASTE_JUMP = 8;
+        std::string lastQuery;
+
+        void go(Links::Target target) {
+            switch (target.kind) {
+                case Links::Kind::Song: {
+                    std::int64_t id = target.id;
+                    MusicApi::request<b_music_base_ncm::MusicDetail>(
+                            [id](MusicApi::Client& client) { return client.get_song_detail(id); },
+                            [](MusicApi::Result<b_music_base_ncm::MusicDetail> result) {
+                                if (result && result->song_id > 0) {
+                                    MainWindow::showSong(MusicSearch::songFrom(*result));
+                                } else {
+                                    Notices::add(Notices::Kind::Failed, "没找到这首歌", 2000);
+                                }
+                            });
+                    break;
+                }
+                case Links::Kind::Playlist: MainWindow::showPlaylist(target.id); break;
+                case Links::Kind::Album: MainWindow::showAlbum(target.id); break;
+                case Links::Kind::Artist: MainWindow::showArtist(target.id); break;
+                case Links::Kind::User: MainWindow::showUser(target.id); break;
+                case Links::Kind::Mv: MainWindow::showMv(target.id); break;
+                default: Notices::add(Notices::Kind::Failed, "没能识别这个链接", 2000); break;
+            }
+        }
+
+        void openLink(const std::string& text) {
+            Links::Target target = Links::parse(text);
+            if (target.kind != Links::Kind::None) {
+                go(target);
+            } else {
+                Links::resolve(text, go);
+            }
+        }
+
         const std::string INPUT = "search#input";
         constexpr float BAR_H = 44.0f;
         constexpr float MARGIN = 10.0f;
@@ -314,10 +353,18 @@ namespace SearchOverlay {
 
             std::string query = Ui::trim(UiInput::get(INPUT));
             if (opened) {
-                MusicSearch::query(query);
+                bool link = Links::parse(query).kind != Links::Kind::None || Links::shortened(query);
+                bool pasted = query.size() >= lastQuery.size() + PASTE_JUMP;
+                lastQuery = query;
+                MusicSearch::query(link ? std::string() : query);
                 bool entered =
                         ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
-                if (typing && entered && !query.empty()) {
+                if (link && (pasted || (typing && entered))) {
+                    openLink(query);
+                    UiInput::set(INPUT, "");
+                    lastQuery.clear();
+                    close();
+                } else if (typing && entered && !query.empty()) {
                     MainWindow::showSearch(query);
                     close();
                 }

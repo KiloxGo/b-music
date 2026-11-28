@@ -17,6 +17,7 @@
 #include "ui/imgui/panel/UiWidgets.h"
 #include "ui/imgui/screens/account/LoginDialog.h"
 #include "ui/imgui/screens/music/MusicGrid.h"
+#include "ui/imgui/screens/music/MusicMenus.h"
 #include "ui/imgui/screens/music/MusicRows.h"
 #include "ui/imgui/screens/shell/Covers.h"
 #include "ui/imgui/screens/shell/EmbeddedImages.h"
@@ -190,6 +191,7 @@ namespace HomePage {
                 card.glyph = Icon::LIST_MUSIC;
                 card.title = playlist.name;
                 card.badge = MusicRows::amount(playlist.plays);
+                card.menu = MusicMenus::playlistOpener(playlist.id, playlist.name, playlist.creator);
                 cards.push_back(std::move(card));
             }
             return cards;

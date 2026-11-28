@@ -27,6 +27,7 @@ namespace MusicSearch {
         std::int64_t durationMs = 0;
         bool vip = false;
         std::vector<std::string> lyric;
+        std::string file;
     };
 
     Song songFrom(const b_music_base_ncm::MusicDetail& detail);

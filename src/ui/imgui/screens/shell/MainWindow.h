@@ -44,6 +44,7 @@ namespace MainWindow {
     void showAlbum(std::int64_t id);
     void showArtist(std::int64_t id);
     void showUser(std::int64_t id);
+    void showRecord(std::int64_t id);
     bool canGoBack();
     void goBack();
     Rect panel();

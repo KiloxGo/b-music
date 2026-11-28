@@ -1567,40 +1567,59 @@ Result<std::string> CloudMusicClient::batch(std::string_view batch_json) {
   return resp.body;
 }
 
-Result<void> CloudMusicClient::notify_music_play_done(std::int64_t id,
-                                                      int duration_sec) {
-  int play_sec = duration_sec;
-  if (play_sec <= 0) {
-    const auto rnd = crypto::random_bytes(1);
-    play_sec = 250 + (rnd[0] % 51);
-  }
+Result<bool> CloudMusicClient::post_client_log(std::string_view logs_json) {
+  nlohmann::json data;
+  data["logs"] = std::string(logs_json);
+  ApiRequestOptions opts = make_endpoint_options(
+      "/api/feedback/weblog", data.dump(), EncryptionMode::Eapi, false);
+  opts.crypto = EncryptionMode::Eapi;
+  opts.ua = UserAgentType::Client;
+  opts.url = "https://clientlog.music.163.com/eapi/feedback/weblog";
+  opts.os = "osx";
+  BMN_TRY_ASSIGN(const auto resp, http_.api_request(opts));
+  BMN_TRY_ASSIGN(const auto doc, parse_response_json(resp, "post_client_log"));
+  return j_int(doc, "code", -1) == 200;
+}
 
+Result<bool> CloudMusicClient::notify_music_play_start(std::int64_t id,
+                                                       std::int64_t source_id) {
+  const std::string source = source_id > 0 ? std::to_string(source_id) : "";
   nlohmann::json action_json;
-  action_json["sourceId"] = "";
+  action_json["id"] = id;
+  action_json["type"] = "song";
+  action_json["mainsite"] = "1";
+  action_json["mainsiteWeb"] = "1";
+  action_json["content"] = source.empty() ? "" : "id=" + source;
+
+  nlohmann::json entry;
+  entry["action"] = "startplay";
+  entry["json"] = std::move(action_json);
+  return post_client_log(nlohmann::json::array({std::move(entry)}).dump());
+}
+
+Result<bool> CloudMusicClient::notify_music_play_done(std::int64_t id,
+                                                      int played_sec,
+                                                      std::string_view end,
+                                                      bool local,
+                                                      std::int64_t source_id) {
+  const std::string source = source_id > 0 ? std::to_string(source_id) : "";
+  nlohmann::json action_json;
+  action_json["download"] = local ? 1 : 0;
+  action_json["end"] = std::string(end);
+  action_json["id"] = id;
+  action_json["sourceId"] = source;
+  action_json["time"] = std::max(1, played_sec);
   action_json["type"] = "song";
   action_json["wifi"] = 0;
-  action_json["download"] = 0;
-  action_json["id"] = id;
-  action_json["time"] = play_sec;
-  action_json["end"] = "ui";
+  action_json["source"] = "list";
+  action_json["mainsite"] = "1";
+  action_json["mainsiteWeb"] = "1";
+  action_json["content"] = source.empty() ? "" : "id=" + source;
 
   nlohmann::json entry;
   entry["action"] = "play";
   entry["json"] = std::move(action_json);
-
-  nlohmann::json logs = nlohmann::json::array({std::move(entry)});
-
-  nlohmann::json data;
-  data["logs"] = logs.dump();
-  data["csrf_token"] = "";
-
-  ApiRequestOptions opts = make_endpoint_options(
-      "/api/feedback/weblog", data.dump(), EncryptionMode::Weapi, false);
-  if (opts.crypto == EncryptionMode::Weapi) {
-    opts.url = "https://music.163.com/weapi/feedback/weblog?csrf_token=";
-  }
-  BMN_TRY(http_.api_request(opts));
-  return Result<void>::ok();
+  return post_client_log(nlohmann::json::array({std::move(entry)}).dump());
 }
 
 Result<crypto::XeapiPublicKey>

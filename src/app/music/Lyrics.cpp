@@ -1,13 +1,18 @@
 #include "app/music/Lyrics.h"
 #include "app/music/MusicApi.h"
+#include "app/music/TtmlLyrics.h"
+#include "app/system/ProxyHttp.h"
 #include "app/player/Player.h"
 #include "app/system/Config.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
+#include <cstdlib>
 #include <map>
+#include <string>
 #include <utility>
 
 namespace Lyrics {
@@ -25,6 +30,24 @@ namespace Lyrics {
         };
 
         std::map<std::int64_t, Entry> cache;
+
+        struct Sources {
+            bool ncmDone = false;
+            bool ncmFailed = false;
+            std::vector<b_music_base_ncm::LyricLine> ncm;
+            bool ttmlDone = false;
+            bool ttmlBusy = false;
+            int ttmlTries = 0;
+            std::chrono::steady_clock::time_point ttmlRetry{};
+            std::vector<b_music_base_ncm::LyricLine> ttml;
+        };
+
+        std::map<std::int64_t, Sources> sources;
+        constexpr const char* AMLL_MIRRORS[] = {"https://cdn.jsdelivr.net/gh/amll-dev/amll-ttml-db@main/ncm-lyrics/",
+                                                "https://cdn.jsdelivr.net/gh/Steve-xmh/amll-ttml-db@main/ncm-lyrics/"};
+        constexpr int MATCH_MS = 1200;
+        constexpr int TTML_TRIES = 3;
+        constexpr int TTML_RETRY_SECONDS = 5;
         std::int64_t current = 0;
         unsigned clock = 0;
         unsigned revisionCount = 0;
@@ -296,6 +319,8 @@ namespace Lyrics {
                 }
                 line.translation = trim(from.translated_lyric);
                 line.roman = trim(from.roman_lyric);
+                line.duet = from.duet;
+                line.background = trim(from.background_lyric);
                 for (const b_music_base_ncm::DynamicLyricWord& word : from.dynamic_lyric) {
                     if (word.word.empty()) {
                         continue;
@@ -348,6 +373,7 @@ namespace Lyrics {
                 if (oldest == cache.end()) {
                     return;
                 }
+                sources.erase(oldest->first);
                 cache.erase(oldest);
             }
         }
@@ -355,6 +381,126 @@ namespace Lyrics {
         const Entry* active() {
             auto found = cache.find(current);
             return found == cache.end() ? nullptr : &found->second;
+        }
+    }
+
+    namespace {
+        void borrowTranslations(std::vector<b_music_base_ncm::LyricLine>& lines,
+                                const std::vector<b_music_base_ncm::LyricLine>& from) {
+            for (auto& line : lines) {
+                if (!line.translated_lyric.empty()) {
+                    continue;
+                }
+                const b_music_base_ncm::LyricLine* best = nullptr;
+                int gap = MATCH_MS + 1;
+                for (const auto& other : from) {
+                    int distance = std::abs(other.time - line.time);
+                    if (!other.translated_lyric.empty() && distance < gap) {
+                        gap = distance;
+                        best = &other;
+                    }
+                }
+                if (best != nullptr) {
+                    line.translated_lyric = best->translated_lyric;
+                }
+            }
+        }
+
+        bool worded(const std::vector<b_music_base_ncm::LyricLine>& lines) {
+            return std::any_of(lines.begin(), lines.end(),
+                               [](const b_music_base_ncm::LyricLine& line) { return !line.dynamic_lyric.empty(); });
+        }
+
+        void settle(std::int64_t id) {
+            auto source = sources.find(id);
+            auto target = cache.find(id);
+            if (source == sources.end() || target == cache.end()) {
+                return;
+            }
+            Sources& found = source->second;
+            unsigned used = target->second.used;
+            bool changed = false;
+            bool ncmUsable = found.ncmDone && !found.ncmFailed && !found.ncm.empty();
+            bool useTtml = !found.ttml.empty() && (worded(found.ttml) || (found.ncmDone && !worded(found.ncm)));
+            if (useTtml) {
+                std::vector<b_music_base_ncm::LyricLine> lines = found.ttml;
+                if (ncmUsable) {
+                    borrowTranslations(lines, found.ncm);
+                }
+                Entry next = convert(lines);
+                if (next.state == State::Ready) {
+                    target->second = std::move(next);
+                    changed = true;
+                }
+            }
+            if (!changed && found.ncmDone) {
+                if (!found.ncmFailed) {
+                    target->second = convert(found.ncm);
+                    changed = true;
+                } else if (found.ttmlDone) {
+                    target->second.state = State::Failed;
+                    changed = true;
+                }
+            }
+            if (!changed) {
+                return;
+            }
+            target->second.used = used;
+            if (id == current) {
+                revisionCount++;
+            }
+        }
+    }
+
+    namespace {
+        void fetchTtml(std::int64_t id) {
+            auto source = sources.find(id);
+            if (source == sources.end() || source->second.ttmlBusy || source->second.ttmlDone) {
+                return;
+            }
+            source->second.ttmlBusy = true;
+            source->second.ttmlTries++;
+            MusicApi::request<std::string>(
+                    [id](MusicApi::Client&) -> MusicApi::Result<std::string> {
+                        bool reached = false;
+                        for (const char* mirror : AMLL_MIRRORS) {
+                            ProxyHttp::Response response =
+                                    ProxyHttp::get(std::string(mirror) + std::to_string(id) + ".ttml");
+                            if (!response.reached) {
+                                continue;
+                            }
+                            reached = true;
+                            if (response.status == 200) {
+                                return response.body;
+                            }
+                            if (response.status == 404) {
+                                return std::string();
+                            }
+                        }
+                        if (!reached) {
+                            return b_music_base_ncm::make_error(b_music_base_ncm::Errc::NetworkFailure, "AMLL",
+                                                                "Lyrics");
+                        }
+                        return std::string();
+                    },
+                    [id](MusicApi::Result<std::string> result) {
+                        auto source = sources.find(id);
+                        if (source == sources.end()) {
+                            return;
+                        }
+                        Sources& found = source->second;
+                        found.ttmlBusy = false;
+                        if (!result && found.ttmlTries < TTML_TRIES) {
+                            found.ttmlRetry =
+                                    std::chrono::steady_clock::now() + std::chrono::seconds(TTML_RETRY_SECONDS);
+                            return;
+                        }
+                        found.ttmlDone = true;
+                        if (result && !result->empty()) {
+                            found.ttml = TtmlLyrics::parse(*result);
+                        }
+                        settle(id);
+                    });
         }
     }
 
@@ -371,39 +517,44 @@ namespace Lyrics {
         auto found = cache.find(id);
         if (found != cache.end()) {
             found->second.used = ++clock;
+            auto source = sources.find(id);
+            if (source != sources.end() && !source->second.ttmlDone && !source->second.ttmlBusy &&
+                std::chrono::steady_clock::now() >= source->second.ttmlRetry) {
+                fetchTtml(id);
+            }
             return;
         }
         Entry& entry = cache[id];
         entry.used = ++clock;
+        sources[id] = Sources();
         prune();
         MusicApi::request<std::vector<b_music_base_ncm::LyricLine>>(
                 [id](MusicApi::Client& client) { return client.get_parsed_lyric(id); },
                 [id](MusicApi::Result<std::vector<b_music_base_ncm::LyricLine>> result) {
-                    auto target = cache.find(id);
-                    if (target == cache.end()) {
+                    auto source = sources.find(id);
+                    if (source == sources.end()) {
                         return;
                     }
-                    unsigned used = target->second.used;
-                    if (!result) {
-                        target->second.state = State::Failed;
-                    } else {
-                        target->second = convert(*result);
-                        target->second.used = used;
+                    source->second.ncmDone = true;
+                    source->second.ncmFailed = !result;
+                    if (result) {
+                        source->second.ncm = std::move(*result);
                     }
-                    if (id == current) {
-                        revisionCount++;
-                    }
+                    settle(id);
                 });
+        fetchTtml(id);
     }
 
     void reload() {
         cache.clear();
+        sources.clear();
         revisionCount++;
     }
 
     void retry() {
         auto found = cache.find(current);
         if (found != cache.end() && found->second.state == State::Failed) {
+            sources.erase(found->first);
             cache.erase(found);
             revisionCount++;
         }

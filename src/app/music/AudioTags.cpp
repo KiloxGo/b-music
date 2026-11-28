@@ -134,6 +134,18 @@ namespace AudioTags {
             textFrame(frames, "TIT2", info.title);
             textFrame(frames, "TPE1", joined(info.artists, "/"));
             textFrame(frames, "TALB", info.album);
+            if (!info.comment.empty()) {
+                Bytes body;
+                body.push_back(0);
+                body += "XXX";
+                body.push_back(0);
+                body += info.comment;
+                frames += "COMM";
+                bigEndian(frames, (std::uint32_t) body.size(), 4);
+                frames.push_back(0);
+                frames.push_back(0);
+                frames += body;
+            }
             if (!info.cover.empty()) {
                 Bytes body;
                 body.push_back(0);
@@ -204,6 +216,9 @@ namespace AudioTags {
             }
             if (!info.album.empty()) {
                 fields.push_back("ALBUM=" + info.album);
+            }
+            if (!info.comment.empty()) {
+                fields.push_back("DESCRIPTION=" + info.comment);
             }
             littleEndian(comment, (std::uint32_t) fields.size());
             for (const std::string& field : fields) {

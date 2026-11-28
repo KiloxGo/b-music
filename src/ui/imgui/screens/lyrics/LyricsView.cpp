@@ -44,6 +44,11 @@ namespace LyricsView {
         constexpr float DOT_SPACING = 2.9f;
         constexpr float EDGE_FADE = 0.16f;
         constexpr float TOGGLE = 30.0f;
+        constexpr float TOGGLE_GAP = 6.0f;
+        constexpr float VOLUME_W = 168.0f;
+        constexpr float VOLUME_GAP = 8.0f;
+        constexpr float VOLUME_PAD = 16.0f;
+        constexpr float VOLUME_TRACK = 4.0f;
         constexpr float PAD_X = 16.0f;
         constexpr float WHEEL_ROWS = 1.8f;
         constexpr int BALANCE_STEPS = 14;
@@ -84,11 +89,13 @@ namespace LyricsView {
             bool interlude = false;
             bool credit = false;
             bool dynamic = false;
+            bool right = false;
             std::vector<Row> rows;
             std::vector<Row> extra;
             float height = 0.0f;
             float width = 0.0f;
             float y = 0.0f;
+            float goal = 0.0f;
             float velocity = 0.0f;
             float shown = 0.0f;
             float focus = 0.0f;
@@ -104,6 +111,14 @@ namespace LyricsView {
         int translationState = -1;
         int scrollIndex = -1;
         bool placed = false;
+        float lineShift = 0.0f;
+        float rowSpan = 0.0f;
+
+        float alignOf(const Row& row) {
+            return rowSpan > 0.0f ? std::max(0.0f, rowSpan - row.width) : 0.0f;
+        }
+        bool volumeOpen = false;
+        bool volumeDrag = false;
         bool browsing = false;
         float browse = 0.0f;
         float browseShown = 0.0f;
@@ -128,7 +143,8 @@ namespace LyricsView {
         }
 
         float approach(float value, float target, float speed, float dt) {
-            return target + (value - target) * std::exp(-speed * dt);
+            float next = target + (value - target) * std::exp(-speed * dt);
+            return std::fabs(next - target) < 0.0005f ? target : next;
         }
 
         Metrics metricsFor(float width) {
@@ -370,6 +386,7 @@ namespace LyricsView {
             item.duration = line.duration;
             item.interlude = line.interlude;
             item.credit = line.credit;
+            item.right = line.duet;
             if (item.interlude) {
                 item.height = m.dotsH;
                 return item;
@@ -402,10 +419,16 @@ namespace LyricsView {
             measure(tokens, UiFont::STRONG, m.size);
             flow(tokens, maxWidth, m.rowH, item.rows);
             float height = (float) item.rows.size() * m.rowH;
+            if (!line.background.empty()) {
+                textRows(line.background, UiFont::MEDIUM, m.extraSize, m.extraRowH, height + m.extraGap, maxWidth,
+                         item.extra);
+                height += m.extraGap + (float) (item.extra.size()) * m.extraRowH;
+            }
             if (translation && !line.translation.empty()) {
+                size_t before = item.extra.size();
                 textRows(line.translation, UiFont::MEDIUM, m.extraSize, m.extraRowH, height + m.extraGap, maxWidth,
                          item.extra);
-                height += m.extraGap + (float) item.extra.size() * m.extraRowH;
+                height += m.extraGap + (float) (item.extra.size() - before) * m.extraRowH;
             }
             item.height = height;
             item.shown = 1.0f;
@@ -475,6 +498,10 @@ namespace LyricsView {
                 item.y += item.velocity * step;
                 remaining -= step;
             }
+            if (std::fabs(target - item.y) < 0.002f && std::fabs(item.velocity) < 0.02f) {
+                item.y = target;
+                item.velocity = 0.0f;
+            }
         }
 
         float blurFor(int distance) {
@@ -511,7 +538,7 @@ namespace LyricsView {
         }
 
         void drawEmphasis(const Token& token, float x, float base, float p, float focus, float size,
-                          const UiFont::Mask& mask) {
+                          const UiFont::Mask& mask, float baseLift) {
             std::vector<std::string> pieces = characters(trimmedRight(token.text));
             float count = (float) pieces.size();
             float swell = std::sin(p * PI) * focus;
@@ -520,6 +547,7 @@ namespace LyricsView {
                 float local = std::clamp(p * (count + 1.0f) - (float) i, 0.0f, 1.0f);
                 float rise = std::sin(local * PI) * size * WAVE * focus;
                 float y = base - rise;
+                UiFont::setShift(lineShift - baseLift - rise);
                 if (swell > 0.01f) {
                     UiFont::Mask halo = mask;
                     halo.lit = mask.lit * GLOW * swell;
@@ -545,19 +573,21 @@ namespace LyricsView {
                 float base = UiFont::lineBaseline(top + row.y, m.rowH, UiFont::STRONG, m.size);
                 for (const Token& token : row.tokens) {
                     float p = live ? progressOf(token, ms) : 1.0f;
-                    float x = left + token.x;
+                    float x = left + alignOf(row) + token.x;
                     UiFont::Mask mask;
                     mask.edge = x - feather * 0.5f + p * (token.fit + feather);
                     mask.feather = feather;
                     mask.lit = lit;
                     mask.dim = dim;
-                    float lift = m.size * LIFT * easeOut(p) * item.focus;
+                    float lift = UiRender::snapLayout(m.size * LIFT) * easeOut(p) * item.focus;
+                    UiFont::setShift(lineShift - lift);
                     if (token.emphasis && live) {
-                        drawEmphasis(token, x, base - lift, p, item.focus, m.size, mask);
+                        drawEmphasis(token, x, base - lift, p, item.focus, m.size, mask, lift);
                     } else {
                         UiFont::drawOnBaselineMasked(trimmedRight(token.text), x, base - lift, 0xFFFFFFFFu,
                                                      UiFont::STRONG, m.size, mask);
                     }
+                    UiFont::setShift(lineShift);
                 }
             }
         }
@@ -599,7 +629,7 @@ namespace LyricsView {
             }
             for (const Row& row : rows) {
                 float base = UiFont::lineBaseline(top + row.y, rowH, family, size);
-                UiFont::drawOnBaseline(row.text, left, base, white(alpha), family, size);
+                UiFont::drawOnBaseline(row.text, left + alignOf(row), base, white(alpha), family, size);
             }
         }
 
@@ -621,9 +651,89 @@ namespace LyricsView {
             }
         }
 
+        SvgIcon::Shape volumeShape() {
+            if (Player::muted() || Player::volume() <= 0.0f) {
+                return SvgIcon::Shape::VolumeMute;
+            }
+            return Player::volume() < 0.5f ? SvgIcon::Shape::VolumeLow : SvgIcon::Shape::VolumeHigh;
+        }
+
+        void nudgeVolume() {
+            if (NewUi::wheel() == 0.0f) {
+                return;
+            }
+            float base = Player::muted() ? 0.0f : Player::volume();
+            Player::setVolume(std::clamp(base + NewUi::wheel() * 0.05f, 0.0f, 1.0f));
+            Player::setMuted(false);
+            Player::remember();
+        }
+
+        void volumeButton(float x, float y, bool blocked) {
+            bool hovered = !blocked && NewUi::hit(x, y, TOGGLE, TOGGLE);
+            float lit = UiState::motion("lyrics#volume", hovered || volumeOpen ? 1.0f : 0.0f, 18.0f);
+            SvgIcon::draw(volumeShape(), x + TOGGLE * 0.5f, y + TOGGLE * 0.5f, 17.0f, white(0.62f + 0.38f * lit));
+            if (hovered) {
+                UiCursor::hand();
+                if (!volumeOpen) {
+                    Page::tooltip("音量", x, y, TOGGLE, TOGGLE);
+                }
+                nudgeVolume();
+            }
+            if (!blocked && NewUi::click(x, y, TOGGLE, TOGGLE)) {
+                UiSound::request(UiSound::TICK);
+                volumeOpen = !volumeOpen;
+            }
+        }
+
+        void volumePanel(float x, float y, float buttonX, bool blocked) {
+            if (volumeOpen && !volumeDrag && NewUi::pendingClick && !NewUi::rawHit(x, y, VOLUME_W, TOGGLE) &&
+                !NewUi::rawHit(buttonX, y, TOGGLE, TOGGLE)) {
+                volumeOpen = false;
+            }
+            float open = UiState::motion("lyrics#volumeOpen", volumeOpen ? 1.0f : 0.0f, 16.0f);
+            if (open < 0.01f) {
+                return;
+            }
+            float shownX = x + (1.0f - open) * 8.0f;
+            float trackX = shownX + VOLUME_PAD;
+            float trackW = VOLUME_W - VOLUME_PAD * 2.0f;
+            float cy = y + TOGGLE * 0.5f;
+            bool live = !blocked && volumeOpen;
+            if (live && NewUi::press(x, y, VOLUME_W, TOGGLE)) {
+                volumeDrag = true;
+            }
+            float level = Player::muted() ? 0.0f : std::clamp(Player::volume(), 0.0f, 1.0f);
+            if (volumeDrag) {
+                if (!NewUi::mouseDown) {
+                    volumeDrag = false;
+                    Player::remember();
+                } else {
+                    level = std::clamp((NewUi::mouseX - trackX) / trackW, 0.0f, 1.0f);
+                    Player::setVolume(level);
+                    Player::setMuted(false);
+                }
+            }
+            if (live && NewUi::hit(x, y, VOLUME_W, TOGGLE)) {
+                UiCursor::hand();
+                nudgeVolume();
+            }
+            float saved = UiRender::alphaMul;
+            UiRender::alphaMul = saved * open;
+            UiRender::roundRect(shownX, y, VOLUME_W, TOGGLE, TOGGLE * 0.5f, white(0.14f));
+            UiRender::roundRect(trackX, cy - VOLUME_TRACK * 0.5f, trackW, VOLUME_TRACK, VOLUME_TRACK * 0.5f,
+                                white(0.22f));
+            if (level > 0.0f) {
+                UiRender::roundRect(trackX, cy - VOLUME_TRACK * 0.5f, std::max(VOLUME_TRACK, trackW * level),
+                                    VOLUME_TRACK, VOLUME_TRACK * 0.5f, white(0.92f));
+            }
+            UiRender::alphaMul = saved;
+        }
+
     }
 
     void reset() {
+        volumeOpen = false;
+        volumeDrag = false;
         items.clear();
         builtRevision = ~0u;
         builtWidth = -1.0f;
@@ -708,6 +818,7 @@ namespace LyricsView {
 
         for (size_t i = 0; i < items.size(); i++) {
             float goal = anchor + offsets[i] - origin;
+            items[i].goal = goal;
             if (!placed) {
                 items[i].y = goal;
                 items[i].velocity = 0.0f;
@@ -726,7 +837,11 @@ namespace LyricsView {
         float toggleX = x + w - TOGGLE;
         float toggleY = y + h - TOGGLE - 4.0f;
         bool toggleShown = Lyrics::translated();
-        bool onToggle = toggleShown && NewUi::rawHit(toggleX, toggleY, TOGGLE, TOGGLE);
+        float volumeY = toggleShown ? toggleY - TOGGLE - TOGGLE_GAP : toggleY;
+        float panelX = toggleX - VOLUME_GAP - VOLUME_W;
+        bool onToggle = (toggleShown && NewUi::rawHit(toggleX, toggleY, TOGGLE, TOGGLE)) ||
+                NewUi::rawHit(toggleX, volumeY, TOGGLE, TOGGLE) ||
+                ((volumeOpen || volumeDrag) && NewUi::rawHit(panelX, volumeY, VOLUME_W, TOGGLE));
         UiRender::scissor(x - PAD_X, y, w + PAD_X * 2.0f, h);
         for (size_t i = 0; i < items.size(); i++) {
             Item& item = items[i];
@@ -739,14 +854,19 @@ namespace LyricsView {
             bool over = visible && !blocked && !onToggle && !item.credit && span > 1.0f &&
                     NewUi::hit(x, std::max(viewTop, top - m.padY), w, span + m.padY * 2.0f);
             item.hover = approach(item.hover, over ? 1.0f : 0.0f, 14.0f, dt);
-            bool focused = (int) i == highlight && !item.credit;
+            bool sung = synced && !item.interlude && !item.credit && ms >= (double) item.start &&
+                    ms < (double) item.start + (double) item.duration;
+            bool focused = ((int) i == highlight || sung) && !item.credit;
             item.focus = approach(item.focus, focused ? 1.0f : 0.0f, 8.5f, dt);
-            float blurGoal = browsing || !synced || item.credit || over ? 0.0f : blurFor(distance);
+            float blurGoal = browsing || !synced || item.credit || over || focused ? 0.0f : blurFor(distance);
             item.blur = approach(item.blur, blurGoal, 7.0f, dt);
             item.dim = approach(item.dim, browsing || !synced || over ? BROWSE : INACTIVE, 6.0f, dt);
             if (!visible || fade <= 0.002f) {
                 continue;
             }
+            lineShift = (item.y - item.goal) + (browseShown - (browsing ? browse : 0.0f));
+            rowSpan = item.right ? w - PAD_X * 2.0f : 0.0f;
+            UiFont::setShift(lineShift);
             if (over) {
                 hovered = (int) i;
             }
@@ -764,7 +884,7 @@ namespace LyricsView {
                 drawRows(item.rows, left, top, m.creditRowH, UiFont::MEDIUM, m.creditSize, 0.42f * fade);
                 continue;
             }
-            bool live = (int) i == highlight;
+            bool live = (int) i == highlight || sung;
             if (item.dynamic && item.focus > 0.01f) {
                 drawDynamic(item, left, top, ms, live, fade, m);
             } else {
@@ -774,6 +894,9 @@ namespace LyricsView {
             float extraAlpha = (item.dim * 0.92f + (0.74f - item.dim * 0.92f) * item.focus) * fade;
             drawRows(item.extra, left, top, m.extraRowH, UiFont::MEDIUM, m.extraSize, extraAlpha);
         }
+        lineShift = 0.0f;
+        rowSpan = 0.0f;
+        UiFont::setShift(0.0f);
         if (hovered >= 0) {
             UiCursor::hand();
             if (!blocked && !onToggle && NewUi::click(x, y, w, h)) {
@@ -797,12 +920,15 @@ namespace LyricsView {
             if (y1 - y0 < 1.0f) {
                 continue;
             }
-            blurRegion(left - pad, y0, item.width + pad * 2.0f, y1 - y0, item.blur, k, first);
+            float regionX = left + (item.right ? std::max(0.0f, w - PAD_X * 2.0f - item.width) : 0.0f) - pad;
+            blurRegion(regionX, y0, item.width + pad * 2.0f, y1 - y0, item.blur, k, first);
         }
         UiRender::unscissor();
         if (toggleShown) {
             translationButton(toggleX, toggleY, blocked);
         }
+        volumePanel(panelX, volumeY, toggleX, blocked);
+        volumeButton(toggleX, volumeY, blocked);
         if (clicked >= 0) {
             UiSound::request(UiSound::TICK);
             Player::seek(items[(size_t) clicked].start / 1000.0);

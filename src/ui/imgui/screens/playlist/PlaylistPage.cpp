@@ -301,7 +301,7 @@ namespace PlaylistPage {
             int first = std::max(0, (int) std::floor((top - y) / MusicRows::ROW_H));
             int last = std::min(count - 1, (int) std::ceil((bottom - y) / MusicRows::ROW_H));
             for (int i = first; i <= last; i++) {
-                if (MusicRows::row(MusicRows::songRow(detail.tracks[(size_t) i]), left,
+                if (MusicRows::row(MusicRows::songRow(detail.tracks[(size_t) i], detail.id), left,
                                    y + (float) i * MusicRows::ROW_H, width, MusicRows::ROW_H, i, count, std::string(),
                                    blocked) &&
                     MusicRows::doubled()) {

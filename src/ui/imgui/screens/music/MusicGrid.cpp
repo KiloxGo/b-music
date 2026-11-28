@@ -117,9 +117,15 @@ namespace MusicGrid {
             float coverH = coverHeight(w, wide);
             float total = coverH + TITLE_GAP + TITLE_H + DETAIL_H;
             bool hovered = !blocked && NewUi::hit(x, y, w, total);
+            if (hovered && card.menu && NewUi::rightClick) {
+                NewUi::rightClick = false;
+                card.menu(NewUi::mouseX, NewUi::mouseY);
+            }
             float lit = UiState::motion(id + "#" + card.key + "#hover", hovered ? 1.0f : 0.0f, 18.0f);
             float radius = card.round ? w * 0.5f : RADIUS;
-            if (wide) {
+            if (card.paint && !wide) {
+                card.paint(x, y, w, radius);
+            } else if (wide) {
                 wideCover(card.cover, x, y, w, coverH, card.glyph);
             } else {
                 MusicRows::cover(card.cover, x, y, w, radius, card.glyph);

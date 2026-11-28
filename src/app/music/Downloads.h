@@ -35,6 +35,7 @@ namespace Downloads {
     void clearFinished();
     bool downloaded(std::int64_t song);
     bool pending(std::int64_t song);
+    std::string pathOf(std::int64_t song);
     const std::vector<float>& history();
     double speed();
     std::filesystem::path folder();
