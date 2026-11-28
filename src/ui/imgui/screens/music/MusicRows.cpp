@@ -1,0 +1,660 @@
+#include "ui/imgui/screens/music/MusicRows.h"
+#include "ui/imgui/panel/Icon.h"
+#include "app/music/Account.h"
+#include "app/music/Downloads.h"
+#include "app/music/Library.h"
+#include "app/music/MusicSearch.h"
+#include "app/player/Player.h"
+#include "ui/imgui/screens/account/LoginDialog.h"
+#include "ui/imgui/screens/shell/Covers.h"
+#include "ui/imgui/screens/shell/MainWindow.h"
+#include "ui/imgui/screens/shell/Page.h"
+#include "ui/imgui/screens/shell/SvgIcon.h"
+
+#include "ui/imgui/panel/NewUi.h"
+#include "ui/imgui/panel/UiCommon.h"
+#include "ui/imgui/panel/UiCursor.h"
+#include "ui/imgui/panel/UiFont.h"
+#include "ui/imgui/panel/UiRender.h"
+#include "ui/imgui/panel/UiSound.h"
+#include "ui/imgui/panel/UiState.h"
+#include "ui/imgui/panel/UiTheme.h"
+#include "ui/imgui/panel/UiWidgets.h"
+
+#include "imgui.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <ctime>
+
+namespace MusicRows {
+
+    namespace {
+        constexpr float BADGE_GRID = 24.0f;
+        constexpr float BADGE_FONT = 9.0f;
+        constexpr float BADGE_LEFT = 17.6f;
+        constexpr float BADGE_MIDDLE = 5.7f;
+        constexpr float BADGE_CUT_X = 20.6f;
+        constexpr float BADGE_CUT_Y = 5.40f;
+        constexpr float BADGE_CUT_R = 5.02f;
+
+        int badgeFamily(const std::string& count) {
+            return count.find_first_not_of("0123456789wk+") == std::string::npos ? UiFont::DIGITS : UiFont::MEDIUM;
+        }
+        constexpr float ICON = 40.0f;
+        constexpr float ICON_RADIUS = 8.0f;
+        constexpr float PAD = 12.0f;
+        constexpr float SNAP_BIAS = 0.01f;
+        constexpr double DOUBLE_CLICK = 0.35;
+
+        std::string lastKey;
+        double lastClick = -10.0;
+        bool doubleClick = false;
+
+        std::string lowered(const std::string& text) {
+            std::string out = text;
+            for (char& c : out) {
+                if (c >= 'A' && c <= 'Z') {
+                    c = (char) (c - 'A' + 'a');
+                }
+            }
+            return out;
+        }
+
+        uint32_t lead() {
+            return UiRender::mix(UiTheme::textMuted(), UiTheme::textSecondary(), 0.35f);
+        }
+
+        void heart(const std::string& key, std::int64_t song, float cx, float cy, bool blocked) {
+            bool liked = Library::likes(song);
+            if (!heartButton("rows#like#" + key, liked, cx, cy, 13.0f, blocked)) {
+                return;
+            }
+            if (!Account::signedIn()) {
+                LoginDialog::open();
+            } else {
+                Library::like(song, !liked);
+            }
+        }
+    }
+
+    std::string clock(std::int64_t ms) {
+        if (ms <= 0) {
+            return std::string();
+        }
+        std::int64_t seconds = ms / 1000;
+        char out[16];
+        std::snprintf(out, sizeof(out), "%02lld:%02lld", (long long) (seconds / 60), (long long) (seconds % 60));
+        return out;
+    }
+
+    std::string amount(std::int64_t value) {
+        char out[32];
+        if (value >= 100000000) {
+            std::snprintf(out, sizeof(out), "%.1f亿", value / 100000000.0);
+        } else if (value >= 10000) {
+            std::snprintf(out, sizeof(out), "%.1f万", value / 10000.0);
+        } else {
+            return value > 0 ? std::to_string(value) : std::string();
+        }
+        std::string text = out;
+        size_t dot = text.find(".0");
+        if (dot != std::string::npos && (dot + 2 == text.size() || (unsigned char) text[dot + 2] >= 0x80)) {
+            text.erase(dot, 2);
+        }
+        return text;
+    }
+
+    std::string day(std::int64_t ms) {
+        if (ms <= 0) {
+            return std::string();
+        }
+        using namespace std::chrono;
+        year_month_day date{floor<days>(sys_time<milliseconds>(milliseconds(ms)))};
+        char out[16];
+        std::snprintf(out, sizeof(out), "%04d-%02u-%02u", (int) date.year(), (unsigned) date.month(),
+                      (unsigned) date.day());
+        return out;
+    }
+
+    std::string moment(std::int64_t ms) {
+        if (ms <= 0) {
+            return std::string();
+        }
+        std::time_t seconds = (std::time_t) (ms / 1000);
+        std::tm local{};
+#if defined(_WIN32)
+        if (localtime_s(&local, &seconds) != 0) {
+            return std::string();
+        }
+#else
+        if (localtime_r(&seconds, &local) == nullptr) {
+            return std::string();
+        }
+#endif
+        char out[32];
+        std::snprintf(out, sizeof(out), "%04d-%02d-%02d %02d:%02d", local.tm_year + 1900, local.tm_mon + 1,
+                      local.tm_mday, local.tm_hour, local.tm_min);
+        return out;
+    }
+
+    std::string joined(std::initializer_list<std::string> parts) {
+        std::string out;
+        for (const std::string& part : parts) {
+            if (part.empty()) {
+                continue;
+            }
+            if (!out.empty()) {
+                out += " ";
+            }
+            out += part;
+        }
+        return out;
+    }
+
+    std::string counted(int value, const char* unit) {
+        return value > 0 ? std::to_string(value) + unit : std::string();
+    }
+
+    Row songRow(const MusicSearch::Song& song) {
+        Row row;
+        row.key = "song#" + std::to_string(song.id);
+        row.cover = song.cover;
+        row.title = song.name;
+        if (song.mvId > 0) {
+            row.badge = "MV";
+            row.accent = true;
+            row.mvLink = song.mvId;
+        }
+        row.note = song.translation;
+        row.detail = song.artists;
+        row.artistIds = song.artistIds;
+        row.artistNames = song.artistNames;
+        if (song.album != song.name) {
+            row.extra = song.album;
+            row.albumLink = song.albumId;
+        }
+        if (!song.lyric.empty()) {
+            row.lyric = song.lyric.front();
+            if (song.lyric.size() > 1) {
+                row.lyric += "　" + song.lyric[1];
+            }
+        }
+        row.stat = clock(song.durationMs);
+        row.song = song.id;
+        row.track = std::make_shared<MusicSearch::Song>(song);
+        return row;
+    }
+
+    void cover(const std::string& url, float x, float y, float size, float radius, int glyph) {
+        float k = UiRender::uiScale * UiRender::pixelScale();
+        int pixels = std::max(1, (int) std::lround(size * k));
+        uint32_t texture = url.empty() ? 0 : Covers::texture(url, pixels);
+        if (UiRender::scaleFactor == 1.0f) {
+            x = std::floor(x * k + 0.5f + SNAP_BIAS) / k;
+            y = std::floor(y * k + 0.5f + SNAP_BIAS) / k;
+        }
+        if (texture == 0) {
+            UiRender::roundRect(x, y, size, size, radius, UiTheme::surfaceRaised());
+            UiWidgets::icon(Ui::glyph(glyph), x + size * 0.5f, y + size * 0.5f, UiTheme::textFaint(), size * 0.3f);
+            return;
+        }
+        float shown = (float) pixels / k;
+        UiRender::roundTexture(texture, x, y, shown, shown, radius, 0.0f, 0u, shown, shown);
+    }
+
+    uint32_t coverTint(const std::string& url, float size) {
+        float k = UiRender::uiScale * UiRender::pixelScale();
+        return Covers::tint(url, std::max(1, (int) std::lround(size * k)));
+    }
+
+    void prefetch(const std::string& url) {
+        if (url.empty()) {
+            return;
+        }
+        float k = UiRender::uiScale * UiRender::pixelScale();
+        Covers::texture(url, std::max(1, (int) std::lround(ICON * k)));
+    }
+
+    float marked(const std::string& text, const std::string& highlight, float x, float y, float h, float room,
+                 float size, uint32_t ink, int family) {
+        if (room <= 4.0f || text.empty()) {
+            return 0.0f;
+        }
+        std::string shown = UiFont::fitEnd(text, family, size, room);
+        std::string needle = lowered(Ui::trim(highlight));
+        size_t at = needle.empty() ? std::string::npos : lowered(shown).find(needle);
+        if (at == std::string::npos) {
+            UiRender::textLine(shown, x, y, h, ink, family, size);
+            return UiFont::width(shown, family, size);
+        }
+        std::string before = shown.substr(0, at);
+        std::string match = shown.substr(at, needle.size());
+        std::string after = shown.substr(at + needle.size());
+        float cursor = x;
+        UiRender::textLine(before, cursor, y, h, ink, family, size);
+        cursor += UiFont::width(before, family, size);
+        UiRender::textLine(match, cursor, y, h, UiTheme::accentText(), family, size);
+        cursor += UiFont::width(match, family, size);
+        UiRender::textLine(after, cursor, y, h, ink, family, size);
+        cursor += UiFont::width(after, family, size);
+        return cursor - x;
+    }
+
+    bool heartButton(const std::string& id, bool liked, float cx, float cy, float size, bool blocked,
+                     const std::string& note, const std::string& count) {
+        float x = cx - GLYPH_HIT * 0.5f;
+        float y = cy - GLYPH_HIT * 0.5f;
+        bool hovered = !blocked && NewUi::hit(x, y, GLYPH_HIT, GLYPH_HIT);
+        float lit = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
+        uint32_t ink = liked ? UiRender::mix(UiTheme::danger(), 0xFFFFFFFFu, 0.12f * lit)
+                             : UiRender::mix(UiTheme::textFaint(), UiTheme::textPrimary(), lit);
+        float iconSize = size * 1.15f;
+        if (count.empty()) {
+            SvgIcon::draw(SvgIcon::Shape::Heart, cx, cy, iconSize, ink, liked);
+        } else {
+            float unit = iconSize / BADGE_GRID;
+            float center = BADGE_GRID * 0.5f;
+            uint32_t label = liked ? ink : UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit);
+            SvgIcon::draw(SvgIcon::Shape::Heart, cx, cy, iconSize, ink, liked,
+                          SvgIcon::Badge{count, badgeFamily(count), BADGE_FONT * unit, (BADGE_LEFT - center) * unit,
+                                         (BADGE_MIDDLE - center) * unit, (BADGE_CUT_X - center) * unit,
+                                         (BADGE_CUT_Y - center) * unit, BADGE_CUT_R * unit},
+                          label);
+        }
+        if (hovered) {
+            UiCursor::hand();
+            std::string hint = liked ? "取消喜欢" : "喜欢";
+            Page::tooltip(note.empty() ? hint : hint + " " + note, x, y, GLYPH_HIT, GLYPH_HIT);
+        }
+        if (!blocked && NewUi::click(x, y, GLYPH_HIT, GLYPH_HIT)) {
+            UiSound::request(UiSound::TICK);
+            return true;
+        }
+        return false;
+    }
+
+    bool commentButton(const std::string& id, float cx, float cy, float size, bool blocked, const std::string& count) {
+        float x = cx - GLYPH_HIT * 0.5f;
+        float y = cy - GLYPH_HIT * 0.5f;
+        bool hovered = !blocked && NewUi::hit(x, y, GLYPH_HIT, GLYPH_HIT);
+        float lit = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
+        uint32_t ink = UiRender::mix(UiTheme::textFaint(), UiTheme::textPrimary(), lit);
+        float iconSize = size * 1.15f;
+        if (count.empty()) {
+            SvgIcon::draw(SvgIcon::Shape::Comment, cx, cy, iconSize, ink);
+        } else {
+            float unit = iconSize / BADGE_GRID;
+            float center = BADGE_GRID * 0.5f;
+            uint32_t label = UiRender::mix(UiTheme::textSecondary(), UiTheme::textPrimary(), lit);
+            SvgIcon::draw(SvgIcon::Shape::Comment, cx, cy, iconSize, ink, false,
+                          SvgIcon::Badge{count, badgeFamily(count), BADGE_FONT * unit, (BADGE_LEFT - center) * unit,
+                                         (BADGE_MIDDLE - center) * unit, (BADGE_CUT_X - center) * unit,
+                                         (BADGE_CUT_Y - center) * unit, BADGE_CUT_R * unit},
+                          label);
+        }
+        if (hovered) {
+            UiCursor::hand();
+            Page::tooltip("评论", x, y, GLYPH_HIT, GLYPH_HIT);
+        }
+        if (!blocked && NewUi::click(x, y, GLYPH_HIT, GLYPH_HIT)) {
+            UiSound::request(UiSound::TICK);
+            return true;
+        }
+        return false;
+    }
+
+    bool morphButton(const std::string& id, bool playing, float cx, float cy, float size, uint32_t rest, uint32_t hover,
+                     bool blocked) {
+        float x = cx - GLYPH_HIT * 0.5f;
+        float y = cy - GLYPH_HIT * 0.5f;
+        bool hovered = !blocked && NewUi::hit(x, y, GLYPH_HIT, GLYPH_HIT);
+        float lit = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
+        float t = UiState::motion(id + "#morph", playing ? 0.0f : 1.0f, 14.0f);
+        SvgIcon::morph(t, cx, cy, size * 1.15f, UiRender::mix(rest, hover, lit));
+        if (hovered) {
+            UiCursor::hand();
+            Page::tooltip(playing ? "暂停" : "播放", x, y, GLYPH_HIT, GLYPH_HIT);
+        }
+        if (!blocked && NewUi::click(x, y, GLYPH_HIT, GLYPH_HIT)) {
+            UiSound::request(UiSound::TICK);
+            return true;
+        }
+        return false;
+    }
+
+    bool shapeButton(const std::string& id, int shape, const std::string& hint, float cx, float cy, float size,
+                     uint32_t rest, uint32_t hover, bool blocked, bool filled) {
+        float x = cx - GLYPH_HIT * 0.5f;
+        float y = cy - GLYPH_HIT * 0.5f;
+        bool hovered = !blocked && NewUi::hit(x, y, GLYPH_HIT, GLYPH_HIT);
+        float lit = UiState::motion(id + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
+        SvgIcon::draw((SvgIcon::Shape) shape, cx, cy, size * 1.15f, UiRender::mix(rest, hover, lit), filled);
+        if (hovered) {
+            UiCursor::hand();
+            Page::tooltip(hint, x, y, GLYPH_HIT, GLYPH_HIT);
+        }
+        if (!blocked && NewUi::click(x, y, GLYPH_HIT, GLYPH_HIT)) {
+            UiSound::request(UiSound::TICK);
+            return true;
+        }
+        return false;
+    }
+
+    bool glyphButton(const std::string& id, int glyph, const std::string& hint, float cx, float cy, float size,
+                     uint32_t rest, uint32_t hover, bool enabled, bool blocked) {
+        float x = cx - GLYPH_HIT * 0.5f;
+        float y = cy - GLYPH_HIT * 0.5f;
+        bool hovered = !blocked && NewUi::hit(x, y, GLYPH_HIT, GLYPH_HIT);
+        float lit = UiState::motion(id + "#hover", hovered && enabled ? 1.0f : 0.0f, 20.0f);
+        UiWidgets::icon(Ui::glyph(glyph), cx, cy, UiRender::mix(rest, hover, lit), size);
+        if (hovered) {
+            Page::tooltip(hint, x, y, GLYPH_HIT, GLYPH_HIT);
+        }
+        if (!enabled) {
+            return false;
+        }
+        if (hovered) {
+            UiCursor::hand();
+        }
+        if (!blocked && NewUi::click(x, y, GLYPH_HIT, GLYPH_HIT)) {
+            UiSound::request(UiSound::TICK);
+            return true;
+        }
+        return false;
+    }
+
+    void card(float x, float y, float w, float rowH, int count, float top, float bottom) {
+        if (count <= 0) {
+            return;
+        }
+        Page::card(x, y, w, rowH * (float) count);
+        int first = std::max(1, (int) std::floor((top - y) / rowH));
+        int last = std::min(count - 1, (int) std::ceil((bottom - y) / rowH));
+        for (int i = first; i <= last; i++) {
+            UiRender::hLine(x + 14.0f, x + w - 14.0f, y + (float) i * rowH,
+                            UiTheme::rowDivider(UiTheme::outlineSoft()));
+        }
+    }
+
+    bool row(const Row& item, float x, float y, float w, float h, int index, int count, const std::string& highlight,
+             bool blocked) {
+        float right = x + w - PAD;
+        float heartX = right - 6.0f;
+        bool overHeart = item.song > 0 && NewUi::hit(heartX - GLYPH_HIT * 0.5f, y, GLYPH_HIT, h);
+        bool overLink = false;
+        bool hovered = !blocked && NewUi::hit(x, y, w, h);
+        float lit = UiState::motion("rows#" + item.key + "#hover", hovered ? 1.0f : 0.0f, 20.0f);
+        if (lit > 0.001f) {
+            UiRender::roundRect(x, y, w, h, Page::CARD_RADIUS, UiTheme::overlay(Ui::round(14 * lit)),
+                                Page::rowCorners(index, count));
+        }
+        float iconY = y + (h - ICON) * 0.5f;
+        cover(item.cover, x + PAD, iconY, ICON, item.round ? ICON * 0.5f : ICON_RADIUS, item.glyph);
+        float textX = x + PAD + ICON + PAD;
+        float limit = right;
+        bool overDownload = false;
+        bool overRemove = false;
+        float cy = y + h * 0.5f;
+        if (item.song > 0) {
+            heart(item.key, item.song, heartX, cy, blocked);
+            limit = heartX - 20.0f;
+        }
+        bool slots = item.song > 0 && (item.track || item.remove);
+        if (!item.stat.empty()) {
+            float statW = UiFont::width(item.stat, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+            float statX = limit - statW;
+            UiRender::textLine(item.stat, statX, y, h, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+            if (item.statGlyph != 0) {
+                UiWidgets::icon(Ui::glyph(item.statGlyph), statX - 10.0f, cy, UiTheme::textFaint(), 8.0f);
+                statX -= 18.0f;
+            }
+            limit = statX - (slots ? 6.0f : 20.0f);
+        }
+        if (item.song > 0 && item.track) {
+            float downloadX = limit - GLYPH_HIT * 0.5f;
+            bool saved = Downloads::downloaded(item.song);
+            bool waiting = !saved && Downloads::pending(item.song);
+            overDownload =
+                    !blocked && NewUi::hit(downloadX - GLYPH_HIT * 0.5f, cy - GLYPH_HIT * 0.5f, GLYPH_HIT, GLYPH_HIT);
+            if (saved) {
+                UiWidgets::icon(Ui::glyph(Icon::CHECK), downloadX, cy, UiTheme::accentText(), 11.0f);
+                if (overDownload) {
+                    Page::tooltip("已下载", downloadX - GLYPH_HIT * 0.5f, cy - GLYPH_HIT * 0.5f, GLYPH_HIT, GLYPH_HIT);
+                }
+            } else if (waiting) {
+                UiWidgets::icon(Ui::glyph(Icon::DOWNLOAD), downloadX, cy, UiTheme::accentText(), 11.0f);
+                if (overDownload) {
+                    Page::tooltip("下载中", downloadX - GLYPH_HIT * 0.5f, cy - GLYPH_HIT * 0.5f, GLYPH_HIT, GLYPH_HIT);
+                }
+            } else if (lit > 0.01f || overDownload) {
+                float savedAlpha = UiRender::alphaMul;
+                UiRender::alphaMul = savedAlpha * std::max(lit, overDownload ? 1.0f : 0.0f);
+                if (glyphButton(item.key + "#download", Icon::DOWNLOAD, "下载", downloadX, cy, 12.0f,
+                                UiTheme::textFaint(), UiTheme::textPrimary(), true, blocked)) {
+                    Downloads::add(*item.track);
+                }
+                UiRender::alphaMul = savedAlpha;
+            }
+            limit = downloadX - GLYPH_HIT * 0.5f - 2.0f;
+        }
+        if (item.song > 0 && item.remove) {
+            float removeX = limit - GLYPH_HIT * 0.5f;
+            overRemove =
+                    !blocked && NewUi::hit(removeX - GLYPH_HIT * 0.5f, cy - GLYPH_HIT * 0.5f, GLYPH_HIT, GLYPH_HIT);
+            if (lit > 0.01f || overRemove) {
+                float savedAlpha = UiRender::alphaMul;
+                UiRender::alphaMul = savedAlpha * std::max(lit, overRemove ? 1.0f : 0.0f);
+                if (glyphButton(item.key + "#remove", Icon::TRASH, "删除", removeX, cy, 12.0f, UiTheme::textFaint(),
+                                UiTheme::danger(), true, blocked)) {
+                    item.remove(removeX, cy + GLYPH_HIT * 0.5f);
+                }
+                UiRender::alphaMul = savedAlpha;
+            }
+            limit = removeX - GLYPH_HIT * 0.5f - 2.0f;
+        }
+        if (slots) {
+            limit -= 14.0f;
+        }
+        int lines = 1 + (item.detail.empty() && item.extra.empty() ? 0 : 1) + (item.lyric.empty() ? 0 : 1);
+        float blockH = 20.0f + (float) (lines - 1) * 20.0f;
+        float titleY = y + (h - blockH) * 0.5f;
+        const MusicSearch::Song* playing = Player::current();
+        bool active = item.song > 0 && playing != nullptr && playing->id == item.song;
+        float titleW = marked(item.title, highlight, textX, titleY, 20.0f, limit - textX, UiWidgets::TEXT_BODY,
+                              active ? UiTheme::accentText() : UiTheme::textPrimary(), UiFont::MEDIUM);
+        float tagX = textX + titleW + 8.0f;
+        if (!item.note.empty() && tagX + 12.0f < limit) {
+            std::string note = UiFont::fitEnd(item.note, UiFont::MEDIUM, UiWidgets::TEXT_BODY, limit - tagX);
+            UiRender::textLine(note, tagX, titleY, 20.0f, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_BODY);
+            tagX += UiFont::width(note, UiFont::MEDIUM, UiWidgets::TEXT_BODY) + 8.0f;
+        }
+        if (!item.badge.empty() && tagX + 30.0f < limit) {
+            float tagY = titleY + 10.0f - Page::ROW_H * 0.5f;
+            float tagW = UiFont::width(item.badge, UiFont::MEDIUM, UiWidgets::TEXT_SMALL) + 12.0f;
+            bool overTag = item.mvLink > 0 && !blocked && NewUi::hit(tagX, titleY + 1.0f, tagW, 18.0f);
+            float tagLit = UiState::motion("rows#" + item.key + "#tag", overTag ? 1.0f : 0.0f, 20.0f);
+            uint32_t fill = item.accent ? UiTheme::accentSoft(40 + Ui::round(30 * tagLit)) : UiTheme::surfaceRaised();
+            uint32_t ink = item.accent ? UiTheme::accentText() : UiTheme::textSecondary();
+            Page::tag(item.badge, tagX, tagY, fill, ink);
+            if (overTag) {
+                overLink = true;
+                UiCursor::hand();
+                Page::tooltip("播放 MV", tagX, titleY + 1.0f, tagW, 18.0f);
+                if (NewUi::click(tagX, titleY + 1.0f, tagW, 18.0f)) {
+                    UiSound::request(UiSound::TICK);
+                    MainWindow::showMv(item.mvLink);
+                }
+            }
+        }
+        float lineY = titleY + 21.0f;
+        if (!item.detail.empty() || !item.extra.empty()) {
+            float cursor = textX;
+            bool linked = !item.artistNames.empty() &&
+                    std::any_of(item.artistIds.begin(), item.artistIds.end(), [](std::int64_t id) { return id > 0; });
+            if (linked) {
+                for (size_t i = 0; i < item.artistNames.size() && cursor < limit; i++) {
+                    if (i > 0) {
+                        cursor += marked(" / ", std::string(), cursor, lineY, 18.0f, limit - cursor,
+                                         UiWidgets::TEXT_SMALL, lead(), UiFont::MEDIUM);
+                    }
+                    std::int64_t artist = i < item.artistIds.size() ? item.artistIds[i] : 0;
+                    float nameW = std::min(UiFont::width(item.artistNames[i], UiFont::MEDIUM, UiWidgets::TEXT_SMALL),
+                                           std::max(0.0f, limit - cursor));
+                    bool over = artist > 0 && !blocked && NewUi::hit(cursor, lineY, nameW, 18.0f);
+                    cursor += marked(item.artistNames[i], highlight, cursor, lineY, 18.0f, limit - cursor,
+                                     UiWidgets::TEXT_SMALL, over ? UiTheme::textPrimary() : lead(), UiFont::MEDIUM);
+                    if (over) {
+                        overLink = true;
+                        UiCursor::hand();
+                        if (NewUi::click(cursor - nameW, lineY, nameW, 18.0f)) {
+                            UiSound::request(UiSound::TICK);
+                            MainWindow::showArtist(artist);
+                        }
+                    }
+                }
+            } else if (!item.detail.empty()) {
+                cursor += marked(item.detail, highlight, cursor, lineY, 18.0f, limit - cursor, UiWidgets::TEXT_SMALL,
+                                 lead(), UiFont::MEDIUM);
+            }
+            if (!item.extra.empty() && cursor < limit) {
+                if (cursor > textX) {
+                    cursor += UiFont::width(" ", UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+                }
+                float extraW = std::min(UiFont::width(item.extra, UiFont::MEDIUM, UiWidgets::TEXT_SMALL),
+                                        std::max(0.0f, limit - cursor));
+                bool over = item.albumLink > 0 && !blocked && NewUi::hit(cursor, lineY, extraW, 18.0f);
+                marked(item.extra, highlight, cursor, lineY, 18.0f, limit - cursor, UiWidgets::TEXT_SMALL,
+                       over ? UiTheme::textPrimary() : UiTheme::textMuted(), UiFont::MEDIUM);
+                if (over) {
+                    overLink = true;
+                    UiCursor::hand();
+                    if (NewUi::click(cursor, lineY, extraW, 18.0f)) {
+                        UiSound::request(UiSound::TICK);
+                        MainWindow::showAlbum(item.albumLink);
+                    }
+                }
+            }
+            lineY += 20.0f;
+        }
+        if (!item.lyric.empty()) {
+            marked(item.lyric, highlight, textX, lineY, 18.0f, limit - textX, UiWidgets::TEXT_SMALL,
+                   UiTheme::textFaint(), UiFont::MEDIUM);
+        }
+        if (!blocked && !overHeart && !overLink && !overDownload && !overRemove && NewUi::click(x, y, w, h)) {
+            double now = ImGui::GetTime();
+            doubleClick = item.key == lastKey && now - lastClick < DOUBLE_CLICK;
+            lastKey = doubleClick ? std::string() : item.key;
+            lastClick = now;
+            UiSound::request(UiSound::TICK);
+            return true;
+        }
+        return false;
+    }
+
+    bool doubled() {
+        return doubleClick;
+    }
+
+    int list(const std::vector<Row>& items, float x, float y, float w, float h, float top, float bottom,
+             const std::string& highlight, bool blocked) {
+        int count = (int) items.size();
+        card(x, y, w, h, count, top, bottom);
+        int clicked = -1;
+        for (int i = 0; i < count; i++) {
+            float rowY = y + (float) i * h;
+            if (rowY + h < top || rowY > bottom) {
+                continue;
+            }
+            if (row(items[(size_t) i], x, rowY, w, h, i, count, highlight, blocked)) {
+                clicked = i;
+            }
+        }
+        return clicked;
+    }
+
+    void open(const Row& item) {
+        if (item.playlist > 0) {
+            MainWindow::showPlaylist(item.playlist);
+        } else if (item.mv > 0) {
+            MainWindow::showMv(item.mv);
+        } else if (item.album > 0) {
+            MainWindow::showAlbum(item.album);
+        } else if (item.artist > 0) {
+            MainWindow::showArtist(item.artist);
+        } else if (item.user > 0) {
+            MainWindow::showUser(item.user);
+        }
+    }
+
+    bool linked(const std::vector<std::int64_t>& ids) {
+        return std::any_of(ids.begin(), ids.end(), [](std::int64_t id) { return id > 0; });
+    }
+
+    bool textLink(const std::string& id, const std::string& text, float x, float y, float h, float room, float size,
+                  uint32_t ink, uint32_t hover, bool blocked, int family) {
+        std::string shown = UiFont::fitEnd(text, family, size, std::max(0.0f, room));
+        float w = UiFont::width(shown, family, size);
+        bool over = !blocked && NewUi::hit(x, y, w, h);
+        float lit = UiState::motion(id + "#link", over ? 1.0f : 0.0f, 20.0f);
+        UiRender::textLine(shown, x, y, h, UiRender::mix(ink, hover, lit), family, size);
+        if (!over) {
+            return false;
+        }
+        UiCursor::hand();
+        if (NewUi::click(x, y, w, h)) {
+            UiSound::request(UiSound::TICK);
+            return true;
+        }
+        return false;
+    }
+
+    bool artistLinks(const std::string& id, const std::vector<std::string>& names, const std::vector<std::int64_t>& ids,
+                     float x, float y, float h, float room, float size, uint32_t ink, uint32_t hover, bool blocked) {
+        bool clicked = false;
+        float cursor = x;
+        float limit = x + room;
+        float gapW = UiFont::width(" / ", UiFont::MEDIUM, size);
+        for (size_t i = 0; i < names.size() && cursor < limit; i++) {
+            if (i > 0) {
+                UiRender::textLine(" / ", cursor, y, h, ink, UiFont::MEDIUM, size);
+                cursor += gapW;
+            }
+            std::int64_t artist = i < ids.size() ? ids[i] : 0;
+            std::string shown = UiFont::fitEnd(names[i], UiFont::MEDIUM, size, std::max(0.0f, limit - cursor));
+            if (artist > 0) {
+                if (textLink(id + "#" + std::to_string(i), shown, cursor, y, h, limit - cursor, size, ink, hover,
+                             blocked, UiFont::MEDIUM)) {
+                    MainWindow::showArtist(artist);
+                    clicked = true;
+                }
+            } else {
+                UiRender::textLine(shown, cursor, y, h, ink, UiFont::MEDIUM, size);
+            }
+            cursor += UiFont::width(shown, UiFont::MEDIUM, size);
+        }
+        return clicked;
+    }
+
+    void songs(const std::string& id, const std::vector<MusicSearch::Song>& tracks, float x, float y, float w,
+               float top, float bottom, bool blocked) {
+        int count = (int) tracks.size();
+        card(x, y, w, ROW_H, count, top, bottom);
+        int first = std::max(0, (int) std::floor((top - y) / ROW_H));
+        int last = std::min(count - 1, (int) std::ceil((bottom - y) / ROW_H));
+        for (int i = first; i <= last; i++) {
+            Row item = songRow(tracks[(size_t) i]);
+            item.key = id + "#" + item.key;
+            if (row(item, x, y + (float) i * ROW_H, w, ROW_H, i, count, std::string(), blocked) && doubled()) {
+                Player::play(tracks, (size_t) i);
+            }
+        }
+        for (int i = std::max(0, first - 8); i <= std::min(count - 1, last + 8); i++) {
+            if (i < first || i > last) {
+                prefetch(tracks[(size_t) i].cover);
+            }
+        }
+    }
+}

@@ -1,0 +1,447 @@
+#include "app/music/Lyrics.h"
+#include "app/music/MusicApi.h"
+#include "app/player/Player.h"
+#include "app/system/Config.h"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <map>
+#include <utility>
+
+namespace Lyrics {
+
+    namespace {
+        constexpr size_t CACHE_LIMIT = 16;
+
+        struct Entry {
+            State state = State::Loading;
+            std::vector<Line> lines;
+            bool synced = true;
+            bool dynamic = false;
+            bool translated = false;
+            unsigned used = 0;
+        };
+
+        std::map<std::int64_t, Entry> cache;
+        std::int64_t current = 0;
+        unsigned clock = 0;
+        unsigned revisionCount = 0;
+        const std::vector<Line> none;
+
+        std::string trim(const std::string& text) {
+            size_t start = 0;
+            size_t end = text.size();
+            while (start < end && std::isspace((unsigned char) text[start]) != 0) {
+                start++;
+            }
+            while (end > start && std::isspace((unsigned char) text[end - 1]) != 0) {
+                end--;
+            }
+            return text.substr(start, end - start);
+        }
+
+        constexpr int INTRO_MIN_MS = 4000;
+        constexpr int INTRO_START_MS = 500;
+        constexpr size_t CREDIT_KEY_MAX = 12;
+
+        size_t codepoints(const std::string& text) {
+            size_t count = 0;
+            for (unsigned char c : text) {
+                if ((c & 0xC0) != 0x80) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        bool creditLike(const std::string& text) {
+            size_t wide = text.find("\xEF\xBC\x9A");
+            size_t narrow = text.find(':');
+            size_t at = std::min(wide, narrow);
+            if (at == std::string::npos || at == 0) {
+                return false;
+            }
+            std::string key = text.substr(0, at);
+            return codepoints(key) <= CREDIT_KEY_MAX && key.find(' ') == std::string::npos;
+        }
+
+        void separateCredits(std::vector<Line>& lines) {
+            size_t first = 0;
+            while (first < lines.size() &&
+                   (lines[first].interlude || lines[first].credit || creditLike(lines[first].text))) {
+                if (!lines[first].interlude) {
+                    lines[first].credit = true;
+                }
+                first++;
+            }
+            size_t last = lines.size();
+            while (last > first &&
+                   (lines[last - 1].interlude || lines[last - 1].credit || creditLike(lines[last - 1].text))) {
+                if (!lines[last - 1].interlude) {
+                    lines[last - 1].credit = true;
+                }
+                last--;
+            }
+            std::vector<Line> spoken;
+            std::vector<Line> credits;
+            for (size_t i = 0; i < lines.size(); i++) {
+                if (lines[i].credit) {
+                    credits.push_back(std::move(lines[i]));
+                } else if (!(lines[i].interlude && (i < first || i >= last))) {
+                    spoken.push_back(std::move(lines[i]));
+                }
+            }
+            if (!spoken.empty()) {
+                if (spoken.front().interlude) {
+                    int end = spoken.front().start + spoken.front().duration;
+                    spoken.front().start = INTRO_START_MS;
+                    spoken.front().duration = std::max(0, end - INTRO_START_MS);
+                } else if (spoken.front().start > INTRO_MIN_MS) {
+                    Line intro;
+                    intro.start = INTRO_START_MS;
+                    intro.duration = spoken.front().start - INTRO_START_MS;
+                    intro.interlude = true;
+                    spoken.insert(spoken.begin(), std::move(intro));
+                }
+            }
+            for (Line& credit : credits) {
+                credit.words.clear();
+                spoken.push_back(std::move(credit));
+            }
+            lines = std::move(spoken);
+        }
+
+        constexpr size_t CENSORED = 4;
+        constexpr const char* SCROLL_NOTICE = "歌词不支持滚动";
+        constexpr const char* INSTRUMENTAL_WORD = "纯音乐";
+        constexpr const char* ENJOY_WORD = "欣赏";
+        constexpr const char* MASKED[] = {"fuck", "shit"};
+
+        bool letter(char c) {
+            return std::isalpha((unsigned char) c) != 0;
+        }
+
+        bool upper(char c) {
+            return std::isupper((unsigned char) c) != 0;
+        }
+
+        bool sentenceStart(const std::string& before) {
+            for (size_t i = before.size(); i > 0; i--) {
+                char c = before[i - 1];
+                if (std::isspace((unsigned char) c) != 0 || c == '"' || c == '\'' || c == '(') {
+                    continue;
+                }
+                return c == '.' || c == '!' || c == '?';
+            }
+            return true;
+        }
+
+        std::string fourStars(const std::string& before, char next) {
+            char previous = before.empty() ? ' ' : before.back();
+            bool shouting = (letter(previous) || letter(next)) && (!letter(previous) || upper(previous)) &&
+                    (!letter(next) || upper(next));
+            if (shouting) {
+                return "FUCK";
+            }
+            return !letter(previous) && sentenceStart(before) ? "Fuck" : "fuck";
+        }
+
+        std::string unmask(const std::string& run) {
+            size_t first = run.find('*');
+            size_t last = run.rfind('*');
+            int known = 0;
+            bool loud = true;
+            for (char c : run) {
+                if (c != '*') {
+                    known++;
+                    loud = loud && upper(c);
+                }
+            }
+            loud = loud && known >= 2;
+            for (const char* candidate : MASKED) {
+                std::string word = candidate;
+                if (word.size() > run.size()) {
+                    continue;
+                }
+                for (size_t offset = 0; offset + word.size() <= run.size(); offset++) {
+                    if (first < offset || last >= offset + word.size()) {
+                        continue;
+                    }
+                    bool fits = true;
+                    for (size_t i = 0; i < word.size() && fits; i++) {
+                        char c = run[offset + i];
+                        fits = c == '*' || std::tolower((unsigned char) c) == word[i];
+                    }
+                    if (!fits) {
+                        continue;
+                    }
+                    std::string out = run;
+                    for (size_t i = 0; i < word.size(); i++) {
+                        if (out[offset + i] == '*') {
+                            out[offset + i] = loud ? (char) std::toupper((unsigned char) word[i]) : word[i];
+                        }
+                    }
+                    return out;
+                }
+            }
+            return run;
+        }
+
+        std::string squeeze(const std::string& text) {
+            std::string out;
+            out.reserve(text.size());
+            for (char c : text) {
+                if (c == ' ' && !out.empty() && out.back() == ' ') {
+                    continue;
+                }
+                out += c;
+            }
+            return out;
+        }
+
+        std::string uncensor(const std::string& text, const std::string& context) {
+            std::string out;
+            out.reserve(text.size());
+            size_t at = 0;
+            while (at < text.size()) {
+                char c = text[at];
+                if (!letter(c) && c != '*') {
+                    out += c;
+                    at++;
+                    continue;
+                }
+                size_t end = at;
+                while (end < text.size() && (letter(text[end]) || text[end] == '*')) {
+                    end++;
+                }
+                std::string run = text.substr(at, end - at);
+                if (run.find('*') == std::string::npos) {
+                    out += run;
+                } else if (run.find_first_not_of('*') == std::string::npos) {
+                    out += run.size() == CENSORED ? fourStars(context + out, end < text.size() ? text[end] : ' ') : run;
+                } else {
+                    out += unmask(run);
+                }
+                at = end;
+            }
+            return squeeze(out);
+        }
+
+        void repair(Line& line) {
+            line.text = uncensor(line.text, std::string());
+            std::string context;
+            for (Word& word : line.words) {
+                word.text = uncensor(word.text, context);
+                if (!context.empty() && context.back() == ' ') {
+                    size_t lead = word.text.find_first_not_of(' ');
+                    word.text.erase(0, lead == std::string::npos ? word.text.size() : lead);
+                }
+                context += word.text;
+            }
+        }
+
+        std::string jsonCredit(const std::string& text) {
+            if (text.empty() || text.front() != '{') {
+                return {};
+            }
+            nlohmann::json doc = nlohmann::json::parse(text, nullptr, false);
+            if (doc.is_discarded() || !doc.is_object() || !doc.contains("c") || !doc["c"].is_array()) {
+                return {};
+            }
+            std::string out;
+            for (const nlohmann::json& part : doc["c"]) {
+                if (part.is_object() && part.contains("tx") && part["tx"].is_string()) {
+                    out += part["tx"].get<std::string>();
+                }
+            }
+            return trim(out);
+        }
+
+        bool scrollNotice(const std::string& text) {
+            return text.find(SCROLL_NOTICE) != std::string::npos;
+        }
+
+        bool instrumentalNotice(const std::string& text) {
+            return text.find(INSTRUMENTAL_WORD) != std::string::npos && text.find(ENJOY_WORD) != std::string::npos;
+        }
+
+        Entry convert(const std::vector<b_music_base_ncm::LyricLine>& source) {
+            bool fix = Config::data().value("fixFuck", true);
+            Entry entry;
+            bool spoken = false;
+            bool instrumental = false;
+            for (const b_music_base_ncm::LyricLine& from : source) {
+                Line line;
+                line.start = std::max(0, from.time);
+                line.duration = std::max(0, from.duration);
+                line.text = trim(from.original_lyric);
+                if (from.unsynced) {
+                    entry.synced = false;
+                }
+                std::string credit = jsonCredit(line.text);
+                if (!credit.empty()) {
+                    line.text = credit;
+                    line.credit = true;
+                    entry.lines.push_back(std::move(line));
+                    continue;
+                }
+                if (scrollNotice(line.text)) {
+                    continue;
+                }
+                if (instrumentalNotice(line.text)) {
+                    instrumental = true;
+                    continue;
+                }
+                line.translation = trim(from.translated_lyric);
+                line.roman = trim(from.roman_lyric);
+                for (const b_music_base_ncm::DynamicLyricWord& word : from.dynamic_lyric) {
+                    if (word.word.empty()) {
+                        continue;
+                    }
+                    line.words.push_back({std::max(0, word.time), std::max(0, word.duration), word.word});
+                }
+                line.interlude = from.interlude || line.text.empty();
+                if (fix) {
+                    repair(line);
+                }
+                if (!line.words.empty()) {
+                    entry.dynamic = true;
+                }
+                if (!line.translation.empty()) {
+                    entry.translated = true;
+                }
+                if (!line.interlude) {
+                    spoken = true;
+                }
+                entry.lines.push_back(std::move(line));
+            }
+            if (!spoken) {
+                entry.lines.clear();
+                entry.state = instrumental ? State::Instrumental : State::Missing;
+                return entry;
+            }
+            std::stable_sort(entry.lines.begin(), entry.lines.end(),
+                             [](const Line& a, const Line& b) { return a.start < b.start; });
+            entry.state = State::Ready;
+            if (entry.synced) {
+                separateCredits(entry.lines);
+            } else {
+                std::stable_partition(entry.lines.begin(), entry.lines.end(),
+                                      [](const Line& line) { return !line.credit; });
+            }
+            return entry;
+        }
+
+        void prune() {
+            while (cache.size() > CACHE_LIMIT) {
+                auto oldest = cache.end();
+                for (auto it = cache.begin(); it != cache.end(); ++it) {
+                    if (it->first == current || it->second.state == State::Loading) {
+                        continue;
+                    }
+                    if (oldest == cache.end() || it->second.used < oldest->second.used) {
+                        oldest = it;
+                    }
+                }
+                if (oldest == cache.end()) {
+                    return;
+                }
+                cache.erase(oldest);
+            }
+        }
+
+        const Entry* active() {
+            auto found = cache.find(current);
+            return found == cache.end() ? nullptr : &found->second;
+        }
+    }
+
+    void poll() {
+        const MusicSearch::Song* playing = Player::current();
+        std::int64_t id = playing != nullptr ? playing->id : 0;
+        if (id != current) {
+            current = id;
+            revisionCount++;
+        }
+        if (id == 0) {
+            return;
+        }
+        auto found = cache.find(id);
+        if (found != cache.end()) {
+            found->second.used = ++clock;
+            return;
+        }
+        Entry& entry = cache[id];
+        entry.used = ++clock;
+        prune();
+        MusicApi::request<std::vector<b_music_base_ncm::LyricLine>>(
+                [id](MusicApi::Client& client) { return client.get_parsed_lyric(id); },
+                [id](MusicApi::Result<std::vector<b_music_base_ncm::LyricLine>> result) {
+                    auto target = cache.find(id);
+                    if (target == cache.end()) {
+                        return;
+                    }
+                    unsigned used = target->second.used;
+                    if (!result) {
+                        target->second.state = State::Failed;
+                    } else {
+                        target->second = convert(*result);
+                        target->second.used = used;
+                    }
+                    if (id == current) {
+                        revisionCount++;
+                    }
+                });
+    }
+
+    void reload() {
+        cache.clear();
+        revisionCount++;
+    }
+
+    void retry() {
+        auto found = cache.find(current);
+        if (found != cache.end() && found->second.state == State::Failed) {
+            cache.erase(found);
+            revisionCount++;
+        }
+    }
+
+    State state() {
+        if (current == 0) {
+            return State::Idle;
+        }
+        const Entry* entry = active();
+        return entry == nullptr ? State::Loading : entry->state;
+    }
+
+    std::int64_t song() {
+        return current;
+    }
+
+    const std::vector<Line>& lines() {
+        const Entry* entry = active();
+        return entry == nullptr || entry->state != State::Ready ? none : entry->lines;
+    }
+
+    bool synced() {
+        const Entry* entry = active();
+        return entry == nullptr || entry->synced;
+    }
+
+    bool dynamic() {
+        const Entry* entry = active();
+        return entry != nullptr && entry->dynamic;
+    }
+
+    bool translated() {
+        const Entry* entry = active();
+        return entry != nullptr && entry->translated;
+    }
+
+    unsigned revision() {
+        return revisionCount;
+    }
+}

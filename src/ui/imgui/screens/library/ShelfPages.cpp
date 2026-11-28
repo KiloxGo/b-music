@@ -1,0 +1,333 @@
+#include "ui/imgui/screens/library/ShelfPages.h"
+#include "app/music/Shelf.h"
+#include "app/player/Player.h"
+#include "ui/imgui/panel/Icon.h"
+#include "ui/imgui/panel/UiFont.h"
+#include "ui/imgui/panel/UiRender.h"
+#include "ui/imgui/panel/UiTheme.h"
+#include "ui/imgui/panel/UiWidgets.h"
+#include "ui/imgui/screens/music/MusicGrid.h"
+#include "ui/imgui/screens/music/MusicRows.h"
+#include "ui/imgui/menu/MenuItems.h"
+#include "ui/imgui/panel/NewUi.h"
+#include "ui/imgui/screens/shell/FileDialog.h"
+#include "ui/imgui/screens/shell/MainWindow.h"
+#include "ui/imgui/screens/shell/Page.h"
+#include "ui/imgui/screens/shell/Segments.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace ShelfPages {
+
+    namespace {
+        constexpr float TITLE_SIZE = 24.0f;
+        constexpr float TITLE_H = 36.0f;
+        constexpr float TITLE_GAP = 14.0f;
+        constexpr float USAGE_H = 30.0f;
+        constexpr float USAGE_BAR = 4.0f;
+        constexpr float BUTTON_H = 30.0f;
+        constexpr float LOAD_AHEAD = 600.0f;
+        constexpr int PREFETCH = 8;
+
+        std::string amount(std::int64_t bytes) {
+            char text[32];
+            double value = (double) std::max<std::int64_t>(0, bytes);
+            if (value >= 1073741824.0) {
+                std::snprintf(text, sizeof(text), "%.1f GB", value / 1073741824.0);
+            } else if (value >= 1048576.0) {
+                std::snprintf(text, sizeof(text), "%.1f MB", value / 1048576.0);
+            } else {
+                std::snprintf(text, sizeof(text), "%.0f KB", value / 1024.0);
+            }
+            return text;
+        }
+
+        float heading(const std::string& title, const std::string& count, float left, float right, float y,
+                      const std::vector<MusicSearch::Song>& songs, const std::string& id, bool blocked) {
+            UiRender::textLine(title, left, y, TITLE_H, UiTheme::textPrimary(), UiFont::BOLD, TITLE_SIZE);
+            if (!count.empty()) {
+                float countX = left + UiFont::width(title, UiFont::BOLD, TITLE_SIZE) + 10.0f;
+                UiRender::textLine(count, countX, y + 4.0f, TITLE_H, UiTheme::textMuted(), UiFont::MEDIUM,
+                                   UiWidgets::TEXT_CONTROL);
+            }
+            const std::string play = "播放全部";
+            float playW = Page::buttonWidth(play, Icon::PLAY);
+            if (Page::button(id + "#play", play, right - playW, y + (TITLE_H - BUTTON_H) * 0.5f, playW, true,
+                             blocked || songs.empty(), Icon::PLAY, BUTTON_H)) {
+                Player::play(songs, 0);
+            }
+            return right - playW;
+        }
+
+        void rows(const std::vector<MusicRows::Row>& items, const std::vector<MusicSearch::Song>& songs, float x,
+                  float y, float w, float top, float bottom, bool blocked) {
+            int count = (int) items.size();
+            MusicRows::card(x, y, w, MusicRows::ROW_H, count, top, bottom);
+            int first = std::max(0, (int) std::floor((top - y) / MusicRows::ROW_H));
+            int last = std::min(count - 1, (int) std::ceil((bottom - y) / MusicRows::ROW_H));
+            for (int i = first; i <= last; i++) {
+                if (MusicRows::row(items[(size_t) i], x, y + (float) i * MusicRows::ROW_H, w, MusicRows::ROW_H, i,
+                                   count, std::string(), blocked) &&
+                    MusicRows::doubled()) {
+                    Player::play(songs, (size_t) i);
+                }
+            }
+            for (int i = std::max(0, first - PREFETCH); i <= std::min(count - 1, last + PREFETCH); i++) {
+                if (i < first || i > last) {
+                    MusicRows::prefetch(songs[(size_t) i].cover);
+                }
+            }
+        }
+    }
+
+    namespace {
+        enum CollectionTab { TAB_ALBUMS, TAB_ARTISTS, TAB_MVS };
+
+        int collectionTab = TAB_ALBUMS;
+
+        std::string countOf(int value, bool more) {
+            if (value <= 0) {
+                return std::string();
+            }
+            return std::to_string(value) + (more ? "+" : "");
+        }
+    }
+
+    void openCollection() {
+        Shelf::refreshCollection();
+    }
+
+    void drawCollection() {
+        float left = Page::left();
+        float right = Page::right();
+        float width = right - left;
+        float top = Page::top();
+        float bottom = MainWindow::contentBottom();
+        const auto& albums = Shelf::albums();
+        const auto& artists = Shelf::artists();
+        const auto& mvs = Shelf::mvs();
+        std::vector<MusicGrid::Card> cards;
+        bool wide = false;
+        std::string problem;
+        bool busy = false;
+        std::string none;
+        if (collectionTab == TAB_ARTISTS) {
+            for (const MusicSearch::Artist& artist : artists.items) {
+                MusicGrid::Card card;
+                card.key = std::to_string(artist.id);
+                card.cover = artist.avatar;
+                card.round = true;
+                card.glyph = Icon::SINGER;
+                card.title = artist.name;
+                card.detail = artist.albums > 0 ? "专辑 " + std::to_string(artist.albums) : artist.alias;
+                cards.push_back(std::move(card));
+            }
+            problem = artists.problem;
+            busy = artists.loading || artists.more;
+            none = "还没有收藏歌手";
+        } else if (collectionTab == TAB_MVS) {
+            for (const MusicSearch::Mv& mv : mvs.items) {
+                MusicGrid::Card card;
+                card.key = std::to_string(mv.id);
+                card.cover = mv.cover;
+                card.glyph = Icon::VIDEO;
+                card.title = mv.name;
+                card.detail = mv.artist;
+                card.badge = MusicRows::amount(mv.plays);
+                cards.push_back(std::move(card));
+            }
+            wide = true;
+            problem = mvs.problem;
+            busy = mvs.loading || mvs.more;
+            none = "还没有收藏 MV";
+        } else {
+            for (const MusicSearch::Album& album : albums.items) {
+                MusicGrid::Card card;
+                card.key = std::to_string(album.id);
+                card.cover = album.cover;
+                card.glyph = Icon::ALBUM;
+                card.title = album.name;
+                card.detail = album.artists;
+                cards.push_back(std::move(card));
+            }
+            problem = albums.problem;
+            busy = albums.loading || albums.more;
+            none = "还没有收藏专辑";
+        }
+        float tabsOffset = TITLE_H + TITLE_GAP;
+        float bodyOffset = tabsOffset + Segments::HEIGHT + TITLE_GAP;
+        bool footer = busy || !problem.empty() || cards.empty();
+        float gridH = MusicGrid::height(cards.size(), width, wide);
+        float contentH = bodyOffset + gridH + MusicGrid::footerHeight(footer) + MainWindow::contentInset();
+        Page::Scroll scroll("collection#" + std::to_string(collectionTab), top, bottom, contentH, left, width);
+        bool blocked = scroll.begin();
+        float y = top - scroll.offset;
+        if (y + TITLE_H > top) {
+            UiRender::textLine("我的收藏", left, y, TITLE_H, UiTheme::textPrimary(), UiFont::BOLD, TITLE_SIZE);
+        }
+        float tabsY = y + tabsOffset;
+        if (tabsY + Segments::HEIGHT > top && tabsY < bottom) {
+            std::vector<Segments::Item> tabs = {
+                    {TAB_ALBUMS, "专辑", Icon::ALBUM, 0,
+                     countOf(albums.total, albums.more && albums.total <= (int) albums.items.size())},
+                    {TAB_ARTISTS, "歌手", Icon::SINGER, 0, countOf(artists.total, artists.more)},
+                    {TAB_MVS, "MV", Icon::VIDEO, 0, countOf(mvs.total, mvs.more)}};
+            collectionTab = Segments::draw("collection", collectionTab, tabs, left, tabsY, blocked, width);
+        }
+        float gridY = y + bodyOffset;
+        int clicked = MusicGrid::draw("collection#grid", cards, left, gridY, width, top, bottom, wide, blocked);
+        if (clicked >= 0) {
+            if (collectionTab == TAB_ARTISTS) {
+                MainWindow::showArtist(artists.items[(size_t) clicked].id);
+            } else if (collectionTab == TAB_MVS) {
+                MainWindow::showMv(mvs.items[(size_t) clicked].id);
+            } else {
+                MainWindow::showAlbum(albums.items[(size_t) clicked].id);
+            }
+        }
+        if (MusicGrid::footer("collection#status", problem, busy, cards.empty(), none, left, right, gridY + gridH,
+                              blocked)) {
+            if (collectionTab == TAB_ARTISTS) {
+                Shelf::moreArtists();
+            } else if (collectionTab == TAB_MVS) {
+                Shelf::moreMvs();
+            } else {
+                Shelf::moreAlbums();
+            }
+        }
+        scroll.end();
+        if (problem.empty() && scroll.offset + (bottom - top) > contentH - LOAD_AHEAD) {
+            if (collectionTab == TAB_ARTISTS) {
+                Shelf::moreArtists();
+            } else if (collectionTab == TAB_MVS) {
+                Shelf::moreMvs();
+            } else {
+                Shelf::moreAlbums();
+            }
+        }
+    }
+
+    void openRecent() {
+        Shelf::refreshRecent();
+    }
+
+    void drawRecent() {
+        float left = Page::left();
+        float right = Page::right();
+        float width = right - left;
+        float top = Page::top();
+        float bottom = MainWindow::contentBottom();
+        const Shelf::Recent& recent = Shelf::recent();
+        std::vector<MusicSearch::Song> songs;
+        std::vector<MusicRows::Row> items;
+        for (const Shelf::Played& played : recent.items) {
+            songs.push_back(played.song);
+            MusicRows::Row row = MusicRows::songRow(played.song);
+            row.key = "recent#" + row.key;
+            if (played.playedAt > 0) {
+                row.stat = MusicRows::moment(played.playedAt);
+            }
+            items.push_back(std::move(row));
+        }
+        float listOffset = TITLE_H + TITLE_GAP;
+        bool footer = recent.loading || !recent.problem.empty() || items.empty();
+        float contentH = listOffset + (float) items.size() * MusicRows::ROW_H + MusicGrid::footerHeight(footer) +
+                MainWindow::contentInset();
+        Page::Scroll scroll("recent", top, bottom, contentH, left, width);
+        bool blocked = scroll.begin();
+        float y = top - scroll.offset;
+        if (y + TITLE_H > top) {
+            heading("最近播放", items.empty() ? std::string() : std::to_string(items.size()) + " 首", left, right, y,
+                    songs, "recent", blocked);
+        }
+        float listY = y + listOffset;
+        rows(items, songs, left, listY, width, top, bottom, blocked);
+        float footY = listY + (float) items.size() * MusicRows::ROW_H;
+        if (MusicGrid::footer("recent#status", recent.problem, recent.loading && items.empty(), items.empty(),
+                              "还没有播放记录", left, right, footY, blocked)) {
+            Shelf::refreshRecent();
+        }
+        scroll.end();
+    }
+
+    void drawCloud() {
+        float left = Page::left();
+        float right = Page::right();
+        float width = right - left;
+        float top = Page::top();
+        float bottom = MainWindow::contentBottom();
+        const Shelf::Cloud& cloud = Shelf::cloud();
+        std::vector<MusicSearch::Song> songs;
+        std::vector<MusicRows::Row> items;
+        for (const Shelf::Stored& stored : cloud.items) {
+            songs.push_back(stored.song);
+            MusicRows::Row row = MusicRows::songRow(stored.song);
+            row.key = "cloud#" + row.key;
+            row.stat = amount(stored.size);
+            std::int64_t song = stored.song.id;
+            row.remove = [song](float x, float y) {
+                NewUi::openMenu(
+                        "cloud#remove",
+                        [song] {
+                            MenuItems items;
+                            items.push_back(
+                                    ActionMenuItem::make("从网盘删除", Icon::TRASH, [song] { Shelf::remove(song); })
+                                            ->dangerous()
+                                            ->confirmFirst());
+                            return items;
+                        },
+                        x - 150.0f, y + 4.0f, 160.0f);
+            };
+            items.push_back(std::move(row));
+        }
+        float usageOffset = TITLE_H + 6.0f;
+        float listOffset = usageOffset + USAGE_H + TITLE_GAP;
+        bool footer = cloud.loading || cloud.more || !cloud.problem.empty() || items.empty();
+        float contentH = listOffset + (float) items.size() * MusicRows::ROW_H + MusicGrid::footerHeight(footer) +
+                MainWindow::contentInset();
+        Page::Scroll scroll("cloud", top, bottom, contentH, left, width);
+        bool blocked = scroll.begin();
+        float y = top - scroll.offset;
+        if (y + TITLE_H > top) {
+            float playX = heading("音乐网盘", cloud.count > 0 ? std::to_string(cloud.count) + " 首" : std::string(),
+                                  left, right, y, songs, "cloud", blocked);
+            const std::string upload =
+                    cloud.uploading > 0 ? "正在上传 " + std::to_string(cloud.uploading) + " 首" : "上传歌曲";
+            float uploadW = Page::buttonWidth("正在上传 99 首", Icon::UPLOAD);
+            if (Page::button("cloud#upload", upload, playX - 10.0f - uploadW, y + (TITLE_H - BUTTON_H) * 0.5f, uploadW,
+                             false, blocked, Icon::UPLOAD, BUTTON_H)) {
+                FileDialog::openFiles("选择要上传到网盘的歌曲",
+                                      {{"音频文件", {"mp3", "flac", "m4a", "wav", "ogg", "ape", "aac"}}}, true,
+                                      [](const std::vector<std::filesystem::path>& files) { Shelf::upload(files); });
+            }
+        }
+        float usageY = y + usageOffset;
+        if (cloud.capacity > 0 && usageY + USAGE_H > top) {
+            std::string usage = "已用 " + amount(cloud.used) + "，共 " + amount(cloud.capacity);
+            UiRender::textLine(usage, left, usageY, 20.0f, UiTheme::textMuted(), UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
+            float barW = std::min(320.0f, width);
+            float barY = usageY + 22.0f;
+            UiRender::roundRect(left, barY, barW, USAGE_BAR, USAGE_BAR * 0.5f, UiTheme::overlay(26));
+            float fraction = std::clamp((float) ((double) cloud.used / (double) cloud.capacity), 0.0f, 1.0f);
+            if (fraction > 0.0f) {
+                UiRender::roundRect(left, barY, std::max(USAGE_BAR, barW * fraction), USAGE_BAR, USAGE_BAR * 0.5f,
+                                    UiTheme::accent());
+            }
+        }
+        float listY = y + listOffset;
+        rows(items, songs, left, listY, width, top, bottom, blocked);
+        float footY = listY + (float) items.size() * MusicRows::ROW_H;
+        if (MusicGrid::footer("cloud#status", cloud.problem, cloud.loading || cloud.more, items.empty(),
+                              "网盘里还没有歌曲", left, right, footY, blocked)) {
+            Shelf::moreCloud();
+        }
+        scroll.end();
+        if (cloud.problem.empty() && scroll.offset + (bottom - top) > contentH - LOAD_AHEAD) {
+            Shelf::moreCloud();
+        }
+    }
+}

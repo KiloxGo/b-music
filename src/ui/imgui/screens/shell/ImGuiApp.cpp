@@ -1,0 +1,370 @@
+#include "ui/imgui/screens/shell/ImGuiApp.h"
+#include "ui/imgui/screens/shell/Appearance.h"
+#include "ui/imgui/screens/shell/BorderlessWindow.h"
+#include "ui/imgui/screens/shell/Covers.h"
+#include "ui/imgui/screens/shell/Logo.h"
+#include "ui/imgui/screens/shell/SvgIcon.h"
+#include "ui/imgui/screens/shell/MainWindow.h"
+#include "ui/imgui/screens/shell/Page.h"
+#include "ui/imgui/screens/theme/ThemeAssets.h"
+#include "ui/imgui/screens/theme/ThemeEffects.h"
+#include "ui/imgui/screens/theme/ThemeFonts.h"
+#include "ui/imgui/screens/theme/ThemeRuntime.h"
+#include "ui/imgui/screens/theme/ThemeShaders.h"
+#include "ui/imgui/screens/theme/ThemeSounds.h"
+#include "ui/imgui/theme/ThemeStyle.h"
+#include "app/system/Config.h"
+#include "app/system/Json.h"
+#include "app/system/Services.h"
+#include "app/system/Text.h"
+
+#include "ui/imgui/gl/UiGL.h"
+#include "ui/imgui/panel/NewUi.h"
+#include "ui/imgui/panel/Notifications.h"
+#include "ui/imgui/panel/UiFont.h"
+#include "ui/imgui/panel/UiImages.h"
+#include "ui/imgui/panel/UiIme.h"
+#include "ui/imgui/panel/UiRender.h"
+#include "ui/imgui/panel/UiState.h"
+#include "ui/imgui/panel/UiTheme.h"
+
+#include "imgui.h"
+#include "imgui_impl_opengl3.h"
+#include "imgui_impl_win32.h"
+
+#include <GL/gl.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <string>
+
+namespace {
+
+    constexpr double BACKGROUND_FRAME_MS = 1000.0 / 30.0;
+    constexpr double IDLE_FRAME_MS = 100.0;
+    constexpr double INPUT_GRACE_MS = 600.0;
+    constexpr double MODAL_FRAME_MS = 1000.0 / 60.0;
+    constexpr double MODAL_IDLE_MS = 100.0;
+
+    bool foreground() {
+        HWND active = GetForegroundWindow();
+        DWORD process = 0;
+        GetWindowThreadProcessId(active, &process);
+        return active != nullptr && process == GetCurrentProcessId();
+    }
+
+    double sinceMs(std::chrono::steady_clock::time_point started) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    }
+
+    void idleUntil(std::chrono::steady_clock::time_point started, double frameMs) {
+        double wait = frameMs - sinceMs(started);
+        if (wait >= 1.0) {
+            MsgWaitForMultipleObjectsEx(0, nullptr, (DWORD) wait, QS_INPUT | QS_POSTMESSAGE | QS_SENDMESSAGE,
+                                        MWMO_INPUTAVAILABLE);
+        }
+    }
+
+    void sleepUntil(std::chrono::steady_clock::time_point started, double frameMs) {
+        double wait = frameMs - sinceMs(started);
+        if (wait < 0.5) {
+            return;
+        }
+        static HANDLE timer =
+                CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (timer != nullptr) {
+            LARGE_INTEGER due;
+            due.QuadPart = -(LONGLONG) (wait * 10000.0);
+            if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+                WaitForSingleObject(timer, (DWORD) wait + 5);
+                return;
+            }
+        }
+        Sleep((DWORD) wait);
+    }
+
+    void holdUntil(std::chrono::steady_clock::time_point started, double frameMs) {
+        if (sinceMs(started) < frameMs * 0.75) {
+            sleepUntil(started, frameMs - 0.3);
+        }
+    }
+
+    double refreshMs(HWND hwnd) {
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFOEXW info = {};
+        info.cbSize = sizeof(info);
+        DEVMODEW mode = {};
+        mode.dmSize = sizeof(mode);
+        if (GetMonitorInfoW(monitor, &info) && EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) &&
+            mode.dmDisplayFrequency > 1) {
+            return 1000.0 / mode.dmDisplayFrequency;
+        }
+        return 1000.0 / 60.0;
+    }
+
+    void releaseMemory() {
+        HANDLE heaps[64];
+        DWORD count = std::min<DWORD>(GetProcessHeaps(64, heaps), 64);
+        for (DWORD i = 0; i < count; i++) {
+            HeapCompact(heaps[i], 0);
+        }
+        SetProcessWorkingSetSizeEx(GetCurrentProcess(), (SIZE_T) -1, (SIZE_T) -1, 0);
+    }
+
+    bool interacted() {
+        ImGuiIO& io = ImGui::GetIO();
+        if (io.MouseDelta.x != 0.0f || io.MouseDelta.y != 0.0f || io.MouseWheel != 0.0f || io.MouseWheelH != 0.0f ||
+            io.InputQueueCharacters.Size > 0) {
+            return true;
+        }
+        for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END; key++) {
+            if (ImGui::IsKeyDown((ImGuiKey) key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    int pixels(float layout, float scale) {
+        return (int) (layout * scale + 0.5f);
+    }
+
+    float storedSize(const char* key, float fallback) {
+        const nlohmann::json& doc = Config::data();
+        if (auto it = doc.find(key); it != doc.end() && it->is_number()) {
+            float size = it->get<float>();
+            if (std::isfinite(size)) return std::max(fallback, size);
+        }
+        return fallback;
+    }
+
+    bool storeWindow(const BorderlessWindow& window, float scale) {
+        WINDOWPLACEMENT placement = {sizeof(placement)};
+        if (!GetWindowPlacement(window.hwnd, &placement)) {
+            return false;
+        }
+        const RECT& normal = placement.rcNormalPosition;
+        SIZE extra = window.frameSize();
+        float w = std::round(std::max(MainWindow::MIN_WIDTH, (normal.right - normal.left - extra.cx) / scale));
+        float h = std::round(std::max(MainWindow::MIN_HEIGHT, (normal.bottom - normal.top - extra.cy) / scale));
+        bool maximized =
+                IsZoomed(window.hwnd) || (IsIconic(window.hwnd) && (placement.flags & WPF_RESTORETOMAXIMIZED) != 0);
+        nlohmann::json& doc = Config::data();
+        auto matches = [&](const char* key, const auto& value) {
+            auto found = doc.find(key);
+            return found != doc.end() && *found == value;
+        };
+        if (matches("windowWidth", w) && matches("windowHeight", h) && matches("windowMaximized", maximized)) {
+            return false;
+        }
+        doc["windowWidth"] = w;
+        doc["windowHeight"] = h;
+        doc["windowMaximized"] = maximized;
+        return true;
+    }
+}
+
+namespace ImGuiApp {
+
+    int run() {
+        SetProcessDPIAware();
+        HDC screen = GetDC(nullptr);
+        float dpiScale = GetDeviceCaps(screen, LOGPIXELSX) / 96.0f;
+        ReleaseDC(nullptr, screen);
+
+        float scale = dpiScale * Appearance::zoom() / 100.0f;
+        BorderlessWindow window;
+        window.resizable = true;
+        window.framed = Appearance::systemFrameRunning();
+        window.isDragArea = [&scale](int x, int y) { return MainWindow::isDragArea(x / scale, y / scale); };
+        bool remember = Appearance::rememberWindow();
+        float startW = std::min(remember ? storedSize("windowWidth", MainWindow::MIN_WIDTH) : MainWindow::MIN_WIDTH,
+                                std::max(MainWindow::MIN_WIDTH, GetSystemMetrics(SM_CXVIRTUALSCREEN) / scale));
+        float startH = std::min(remember ? storedSize("windowHeight", MainWindow::MIN_HEIGHT) : MainWindow::MIN_HEIGHT,
+                                std::max(MainWindow::MIN_HEIGHT, GetSystemMetrics(SM_CYVIRTUALSCREEN) / scale));
+        bool startMaximized = remember && Json::boolean(Config::data(), "windowMaximized");
+        if (!window.create(Text::widen(Appearance::windowTitle()), pixels(startW, scale), pixels(startH, scale))) {
+            return 1;
+        }
+        window.setVsync(true);
+        window.setMinimumSize(pixels(MainWindow::MIN_WIDTH, scale), pixels(MainWindow::MIN_HEIGHT, scale));
+
+        IMGUI_CHECKVERSION();
+        ImGui::CreateContext();
+        ImGui::GetIO().IniFilename = nullptr;
+        ImGui_ImplWin32_InitForOpenGL(window.hwnd);
+        ImGui_ImplOpenGL3_Init("#version 130");
+        UiGL::load();
+        UiFont::init();
+        Appearance::load();
+        ThemeShaders::startup();
+        MainWindow::init();
+        Services::start();
+        window.imguiContext = ImGui::GetCurrentContext();
+        bool shown = false;
+        bool windowLight = false;
+        auto lastInput = std::chrono::steady_clock::now();
+        auto lastCompact = std::chrono::steady_clock::now();
+        bool released = false;
+        double frameMs = refreshMs(window.hwnd);
+        int framesSinceRefresh = 0;
+
+        auto frame = [&]() {
+            ThemeRuntime::commit();
+            ThemeFonts::sync();
+            ThemeSounds::sync();
+            window.setCornerRadius((int) std::lround(ThemeStyle::current().windowRadius));
+            float next = dpiScale * Appearance::zoom() / 100.0f;
+            if (!window.preparingResize() && next != scale) {
+                float layoutW = window.width / scale;
+                float layoutH = window.height / scale;
+                scale = next;
+                window.setMinimumSize(pixels(MainWindow::MIN_WIDTH, scale), pixels(MainWindow::MIN_HEIGHT, scale));
+                if (!window.maximized()) {
+                    window.resize(pixels(std::max(MainWindow::MIN_WIDTH, layoutW), scale),
+                                  pixels(std::max(MainWindow::MIN_HEIGHT, layoutH), scale));
+                }
+            }
+            MainWindow::setSize(window.width / scale, window.height / scale, window.maximized());
+
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplWin32_NewFrame();
+            if (window.preparingResize()) {
+                ImGui::GetIO().DisplaySize = ImVec2((float) window.width, (float) window.height);
+            }
+            ImGui::NewFrame();
+            UiState::beginFrame();
+            if (interacted()) {
+                lastInput = std::chrono::steady_clock::now();
+            }
+            Services::poll();
+            ThemeAssets::poll();
+            Covers::poll();
+            ThemeShaders::frame();
+            ThemeEffects::frame();
+            UiRender::uiScale = scale / (float) UiRender::guiScale();
+            UiRender::begin(ImGui::GetForegroundDrawList());
+            NewUi::render(MainWindow::draw);
+            Page::forgetHidden();
+            UiRender::end();
+            if (NewUi::caretFrame == NewUi::frameCounter) {
+                window.setTextArea(NewUi::caretScreenX, NewUi::caretScreenY, NewUi::caretScreenH, UiIme::wanted());
+            } else {
+                window.clearTextArea();
+            }
+
+            ImGui::Render();
+            glViewport(0, 0, window.width, window.height);
+            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            window.swap();
+            if (window.preparingResize()) {
+                return;
+            }
+            if (!shown) {
+                shown = true;
+                window.show(startMaximized);
+            }
+            if (UiTheme::isLight() != windowLight) {
+                windowLight = UiTheme::isLight();
+                window.setDarkMode(!windowLight);
+            }
+            if (MainWindow::minimizeRequested) {
+                MainWindow::minimizeRequested = false;
+                window.minimize();
+            }
+            if (MainWindow::maximizeRequested) {
+                MainWindow::maximizeRequested = false;
+                window.toggleMaximize();
+            }
+            if (MainWindow::closeRequested) {
+                MainWindow::closeRequested = false;
+                window.close();
+            }
+            if (Appearance::rememberWindow() && IsWindowVisible(window.hwnd) && !window.sizing() &&
+                storeWindow(window, scale)) {
+                Config::save();
+            }
+        };
+        auto lastModal = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        int modalWidth = 0;
+        int modalHeight = 0;
+        window.onModalFrame = [&]() {
+            bool resized = window.width != modalWidth || window.height != modalHeight;
+            double gap =
+                    UiState::animating() || Notifications::active() ? std::max(frameMs, MODAL_FRAME_MS) : MODAL_IDLE_MS;
+            if (!window.preparingResize() && !resized && sinceMs(lastModal) < gap) {
+                return;
+            }
+            modalWidth = window.width;
+            modalHeight = window.height;
+            frame();
+            lastModal = std::chrono::steady_clock::now();
+        };
+        window.onClose = [&]() {
+            if (Appearance::rememberWindow() && IsWindowVisible(window.hwnd)) {
+                storeWindow(window, scale);
+            }
+            DestroyWindow(window.hwnd);
+        };
+
+        while (window.pumpMessages()) {
+            if (window.minimized() || (shown && !IsWindowVisible(window.hwnd))) {
+                if (!released) {
+                    released = true;
+                    releaseMemory();
+                }
+                Services::poll();
+                Sleep(10);
+                continue;
+            }
+            auto started = std::chrono::steady_clock::now();
+            frame();
+            if (sinceMs(lastInput) > 20000.0 && sinceMs(lastCompact) > 180000.0) {
+                lastCompact = std::chrono::steady_clock::now();
+                UiFont::compact();
+            }
+            if (foreground()) {
+                released = false;
+            } else if (!released && sinceMs(lastInput) > 30000.0) {
+                released = true;
+                releaseMemory();
+            }
+            if (++framesSinceRefresh >= 120) {
+                framesSinceRefresh = 0;
+                frameMs = refreshMs(window.hwnd);
+            }
+            bool lively = UiState::animating() || Notifications::active() || sinceMs(lastInput) < INPUT_GRACE_MS;
+            double themeMs = ThemeRuntime::frameInterval(foreground(), IsWindowVisible(window.hwnd) != FALSE);
+            if (lively && foreground()) {
+                holdUntil(started, frameMs);
+            } else if (themeMs > 0.0) {
+                sleepUntil(started, std::max(frameMs, themeMs));
+            } else {
+                sleepUntil(started, BACKGROUND_FRAME_MS);
+                if (!lively) {
+                    idleUntil(started, IDLE_FRAME_MS);
+                }
+            }
+        }
+
+        window.onModalFrame = nullptr;
+        window.onClose = nullptr;
+        Config::save();
+
+        UiImages::shutdown();
+        Covers::shutdown();
+        Logo::shutdown();
+        SvgIcon::shutdown();
+        ThemeAssets::shutdown();
+        ThemeShaders::shutdown();
+        Services::stop();
+        ImGui_ImplOpenGL3_Shutdown();
+        ImGui_ImplWin32_Shutdown();
+        ImGui::DestroyContext();
+        window.destroy();
+        return 0;
+    }
+}

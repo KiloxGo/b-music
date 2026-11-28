@@ -1,0 +1,5 @@
+static const FFInputFormat * const demuxer_list[] = {
+    &ff_flac_demuxer,
+    &ff_mov_demuxer,
+    &ff_mp3_demuxer,
+    NULL };

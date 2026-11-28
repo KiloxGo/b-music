@@ -1,0 +1,421 @@
+#include "ui/imgui/screens/shell/SvgIcon.h"
+
+#include "ui/imgui/gl/UiGL.h"
+#include "ui/imgui/panel/UiFont.h"
+#include "ui/imgui/panel/UiImages.h"
+#include "ui/imgui/panel/UiRender.h"
+
+#include "nanosvg.h"
+#include "nanosvgrast.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <tuple>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace SvgIcon {
+
+    namespace {
+        constexpr float GRID = 24.0f;
+        constexpr int MORPH_STEPS = 16;
+        constexpr int MORPH_KEY = 1000;
+
+        std::map<std::tuple<int, int, bool, int>, uint32_t> textures;
+        NSVGrasterizer* rasterizer = nullptr;
+
+        std::string strokeFor(int pixels, float stroke) {
+            float k = UiRender::uiScale * UiRender::pixelScale();
+            char out[16];
+            std::snprintf(out, sizeof(out), "%.3f", stroke * k * GRID / (float) std::max(1, pixels));
+            return out;
+        }
+
+        int strokeKey(int pixels, float stroke) {
+            float k = UiRender::uiScale * UiRender::pixelScale();
+            return (int) std::lround(stroke * k * GRID / (float) std::max(1, pixels) * 1000.0f);
+        }
+
+        std::string source(Shape shape, bool filled, int pixels, float stroke) {
+            std::string body;
+            switch (shape) {
+                case Shape::Heart:
+                    body = R"(<path d="M2 9.5a5.5 5.5 0 0 1 9.591-3.676.56.56 0 0 0 .818 0A5.49 5.49 0 0 1 22 9.5c0 2.29-1.5 4-3 5.5l-5.492 5.313a2 2 0 0 1-3 .019L5 15c-1.5-1.5-3-3.2-3-5.5"/>)";
+                    break;
+                case Shape::Play:
+                    body = R"(<path d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z"/>)";
+                    break;
+                case Shape::Pause:
+                    body = R"(<rect x="14" y="3" width="5" height="18" rx="1"/><rect x="5" y="3" width="5" height="18" rx="1"/>)";
+                    break;
+                case Shape::Previous:
+                    body = R"(<path d="M17.971 4.285A2 2 0 0 1 21 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z"/><path d="M3 20V4"/>)";
+                    break;
+                case Shape::Next:
+                    body = R"(<path d="M21 4v16"/><path d="M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z"/>)";
+                    break;
+                case Shape::Repeat:
+                    body = R"(<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/>)";
+                    break;
+                case Shape::RepeatOne:
+                    body = R"(<path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/><path d="M11 10h1v4"/>)";
+                    break;
+                case Shape::Shuffle:
+                    body = R"(<path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/>)";
+                    break;
+                case Shape::ListOrdered:
+                    body = R"(<path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/>)";
+                    break;
+                case Shape::ListMusic:
+                    body = R"(<path d="M16 5H3"/><path d="M11 12H3"/><path d="M11 19H3"/><path d="M21 16V5"/><circle cx="18" cy="16" r="3"/>)";
+                    break;
+                case Shape::Search: body = R"(<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>)"; break;
+                case Shape::Minus: body = R"(<path d="M5 12h14"/>)"; break;
+                case Shape::Square: body = R"(<rect x="5" y="5" width="14" height="14" rx="2"/>)"; break;
+                case Shape::Restore:
+                    body = R"(<rect x="4" y="8" width="12" height="12" rx="2"/><path d="M8 8V6a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2"/>)";
+                    break;
+                case Shape::Close: body = R"(<path d="M18 6 6 18"/><path d="m6 6 12 12"/>)"; break;
+                case Shape::VolumeHigh:
+                    body = R"(<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>)";
+                    break;
+                case Shape::VolumeLow:
+                    body = R"(<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/>)";
+                    break;
+                case Shape::VolumeMute:
+                    body = R"(<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="m16.5 14.5 5-5"/><path d="m16.5 9.5 5 5"/>)";
+                    break;
+                case Shape::Quality:
+                    body = R"(<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>)";
+                    break;
+                case Shape::ChevronDown: body = R"(<path d="m6 9 6 6 6-6"/>)"; break;
+                case Shape::ChevronUp: body = R"(<path d="m18 15-6-6-6 6"/>)"; break;
+                case Shape::Languages:
+                    body = R"(<path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/>)";
+                    break;
+                case Shape::Ellipsis:
+                    body = R"(<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>)";
+                    break;
+                case Shape::Comment:
+                    body = R"(<path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/>)";
+                    break;
+                case Shape::ChevronLeft: body = R"(<path d="m15 18-6-6 6-6"/>)"; break;
+                case Shape::Settings:
+                    body = R"(<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>)";
+                    break;
+                case Shape::Calendar:
+                    body = R"(<path d="M7.5 2.4v3.2"/><path d="M16.5 2.4v3.2"/><rect width="19" height="16" x="2.5" y="4" rx="2.6"/><path d="M5.5 7.3h13"/>)";
+                    break;
+            }
+            std::string fill = filled ? "#ffffff" : "none";
+            return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill=")" +
+                    fill + R"(" stroke="#ffffff" stroke-width=")" + strokeFor(pixels, stroke) +
+                    R"(" stroke-linecap="round" stroke-linejoin="round">)" + body + "</svg>";
+        }
+
+        struct Hint {
+            float x = 0.0f;
+            float y = 0.0f;
+        };
+
+        constexpr float OFFSETS[4] = {-0.375f, -0.125f, 0.125f, 0.375f};
+
+        std::map<std::pair<int, int>, std::pair<Hint, Hint>> morphHints;
+
+        struct Composite {
+            uint32_t id = 0;
+            uint32_t textId = 0;
+            int width = 0;
+            int height = 0;
+            int rise = 0;
+        };
+
+        constexpr size_t BADGE_LIMIT = 64;
+
+        std::map<std::string, Composite> badges;
+
+        NSVGimage* parse(const std::string& text) {
+            std::vector<char> buffer(text.begin(), text.end());
+            buffer.push_back('\0');
+            return nsvgParse(buffer.data(), "px", 96.0f);
+        }
+
+        std::vector<unsigned char> render(NSVGimage* image, int pixels, const Hint& hint) {
+            std::vector<unsigned char> rgba((size_t) pixels * (size_t) pixels * 4, 0);
+            nsvgRasterize(rasterizer, image, hint.x, hint.y, (float) pixels / GRID, rgba.data(), pixels, pixels,
+                          pixels * 4);
+            return rgba;
+        }
+
+        Hint sharpest(NSVGimage* image, int pixels) {
+            Hint best;
+            double lowest = -1.0;
+            for (float dx : OFFSETS) {
+                for (float dy : OFFSETS) {
+                    Hint hint{dx, dy};
+                    std::vector<unsigned char> rgba = render(image, pixels, hint);
+                    double score = 0.0;
+                    for (size_t i = 3; i < rgba.size(); i += 4) {
+                        int alpha = rgba[i];
+                        score += (double) alpha * (double) (255 - alpha);
+                    }
+                    score += (std::fabs(dx) + std::fabs(dy)) * 1.0;
+                    if (lowest < 0.0 || score < lowest) {
+                        lowest = score;
+                        best = hint;
+                    }
+                }
+            }
+            return best;
+        }
+
+        bool ready() {
+            if (rasterizer == nullptr) {
+                rasterizer = nsvgCreateRasterizer();
+            }
+            return rasterizer != nullptr;
+        }
+
+        Hint hintOf(const std::string& text, int pixels) {
+            Hint hint;
+            NSVGimage* image = parse(text);
+            if (image != nullptr && ready()) {
+                hint = sharpest(image, pixels);
+            }
+            if (image != nullptr) {
+                nsvgDelete(image);
+            }
+            return hint;
+        }
+
+        uint32_t rasterize(const std::tuple<int, int, bool, int>& key, const std::string& text, int pixels,
+                           const Hint* fixed = nullptr) {
+            auto found = textures.find(key);
+            if (found != textures.end()) {
+                return found->second;
+            }
+            NSVGimage* image = parse(text);
+            uint32_t id = 0;
+            if (image != nullptr) {
+                if (ready()) {
+                    Hint hint = fixed != nullptr ? *fixed : sharpest(image, pixels);
+                    std::vector<unsigned char> rgba = render(image, pixels, hint);
+                    id = UiImages::upload(rgba.data(), pixels, pixels);
+                }
+                nsvgDelete(image);
+            }
+            textures[key] = id;
+            return id;
+        }
+
+        Shape hintBase(Shape shape) {
+            switch (shape) {
+                case Shape::RepeatOne: return Shape::Repeat;
+                case Shape::VolumeLow:
+                case Shape::VolumeMute: return Shape::VolumeHigh;
+                default: return shape;
+            }
+        }
+
+        uint32_t texture(Shape shape, int pixels, bool filled, float stroke) {
+            std::tuple<int, int, bool, int> key{(int) shape, pixels, filled, strokeKey(pixels, stroke)};
+            auto found = textures.find(key);
+            if (found != textures.end()) {
+                return found->second;
+            }
+            Hint hint = hintOf(source(hintBase(shape), filled, pixels, stroke), pixels);
+            return rasterize(key, source(shape, filled, pixels, stroke), pixels, &hint);
+        }
+
+        std::string morphSource(float t, int pixels) {
+            auto mix = [t](float a, float b) { return a + (b - a) * t; };
+            char path[256];
+            std::snprintf(path, sizeof(path), "M%.2f %.2fL%.2f %.2fM%.2f %.2fL%.2f %.2fL%.2f %.2f", mix(8.0f, 5.5f),
+                          mix(5.0f, 4.5f), mix(8.0f, 5.5f), mix(19.0f, 19.5f), mix(16.0f, 5.5f), mix(5.0f, 4.5f),
+                          mix(16.0f, 18.5f), 12.0f, mix(16.0f, 5.5f), mix(19.0f, 19.5f));
+            return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width=")" +
+                    strokeFor(pixels, STROKE) + R"(" stroke-linecap="round" stroke-linejoin="round"><path d=")" + path +
+                    R"("/></svg>)";
+        }
+
+        void releaseBadges() {
+            for (auto& [name, composite] : badges) {
+                for (uint32_t id : {composite.id, composite.textId}) {
+                    if (id != 0 && UiGL::loaded()) {
+                        GLuint texture = id;
+                        UiGL::DeleteTextures(1, &texture);
+                    }
+                }
+            }
+            badges.clear();
+        }
+
+        std::string badgeName(Shape shape, int pixels, bool filled, const Badge& badge, float k) {
+            auto q = [k](float value) { return (int) std::lround(value * k * 4.0f); };
+            char head[192];
+            std::snprintf(head, sizeof(head), "%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:%d:", (int) shape, pixels, filled ? 1 : 0,
+                          strokeKey(pixels, STROKE), badge.family, (int) std::lround(badge.size * k * 8.0f),
+                          q(badge.left), q(badge.middle), q(badge.cutX), q(badge.cutY), q(badge.cutRadius));
+            return std::string(head) + badge.text;
+        }
+
+        Composite compose(Shape shape, int pixels, bool filled, const Badge& badge) {
+            float k = UiRender::uiScale * UiRender::pixelScale();
+            std::string name = badgeName(shape, pixels, filled, badge, k);
+            auto found = badges.find(name);
+            if (found != badges.end()) {
+                return found->second;
+            }
+            if (badges.size() >= BADGE_LIMIT) {
+                releaseBadges();
+            }
+            Composite out;
+            UiFont::Raster text = UiFont::raster(badge.text, badge.family, badge.size);
+            NSVGimage* image = parse(source(shape, filled, pixels, STROKE));
+            if (image == nullptr || !ready() || text.width <= 0) {
+                if (image != nullptr) {
+                    nsvgDelete(image);
+                }
+                badges[name] = out;
+                return out;
+            }
+            Hint hint = hintOf(source(hintBase(shape), filled, pixels, STROKE), pixels);
+            std::vector<unsigned char> icon = render(image, pixels, hint);
+            nsvgDelete(image);
+            int textX = (int) std::lround((float) pixels * 0.5f + badge.left * k);
+            int textY = (int) std::lround((float) pixels * 0.5f + badge.middle * k - (float) text.height * 0.5f);
+            out.rise = std::max(0, -textY);
+            out.width = std::max(pixels, textX + text.width + 1);
+            out.height = std::max(pixels, textY + text.height + 1) + out.rise;
+            size_t area = (size_t) out.width * (size_t) out.height;
+            float holeX = (float) pixels * 0.5f + badge.cutX * k;
+            float holeY = (float) pixels * 0.5f + badge.cutY * k + (float) out.rise;
+            float holeR = badge.cutRadius * k;
+            std::vector<float> body(area, 0.0f);
+            for (int y = 0; y < pixels; y++) {
+                for (int x = 0; x < pixels; x++) {
+                    float alpha = icon[((size_t) y * (size_t) pixels + (size_t) x) * 4 + 3] / 255.0f;
+                    if (alpha <= 0.0f) {
+                        continue;
+                    }
+                    int row = y + out.rise;
+                    float dx = (float) x + 0.5f - holeX;
+                    float dy = (float) row + 0.5f - holeY;
+                    float inside = std::clamp(holeR + 0.5f - std::sqrt(dx * dx + dy * dy), 0.0f, 1.0f);
+                    body[(size_t) row * (size_t) out.width + (size_t) x] = alpha * (1.0f - inside);
+                }
+            }
+            std::vector<float> cover(area, 0.0f);
+            int originY = textY + out.rise;
+            for (int y = 0; y < text.height; y++) {
+                for (int x = 0; x < text.width; x++) {
+                    cover[(size_t) (originY + y) * (size_t) out.width + (size_t) (textX + x)] =
+                            text.alpha[(size_t) y * (size_t) text.width + (size_t) x] / 255.0f;
+                }
+            }
+            std::vector<unsigned char> rgba(area * 4, 255);
+            std::vector<unsigned char> glyphs(area * 4, 255);
+            for (size_t i = 0; i < area; i++) {
+                float value = body[i];
+                rgba[i * 4 + 3] = (unsigned char) std::lround(std::clamp(value, 0.0f, 1.0f) * 255.0f);
+                glyphs[i * 4 + 3] = (unsigned char) std::lround(std::clamp(cover[i], 0.0f, 1.0f) * 255.0f);
+            }
+            out.id = UiImages::upload(rgba.data(), out.width, out.height);
+            out.textId = UiImages::upload(glyphs.data(), out.width, out.height);
+            badges[name] = out;
+            return out;
+        }
+
+        void place(uint32_t id, int pixels, float cx, float cy, uint32_t color) {
+            float k = UiRender::uiScale * UiRender::pixelScale();
+            float shown = (float) pixels / k;
+            float x = cx - shown * 0.5f;
+            float y = cy - shown * 0.5f;
+            if (UiRender::scaleFactor == 1.0f) {
+                x = std::floor(x * k + 0.5f) / k;
+                y = std::floor(y * k + 0.5f) / k;
+            }
+            UiRender::texture(id, x, y, shown, shown, 0.0f, 0.0f, 1.0f, 1.0f, color);
+        }
+    }
+
+    void draw(Shape shape, float cx, float cy, float size, uint32_t color, bool filled, float stroke) {
+        float k = UiRender::uiScale * UiRender::pixelScale();
+        int pixels = std::max(1, (int) std::lround(size * k));
+        uint32_t id = texture(shape, pixels, filled, stroke);
+        if (id != 0) {
+            place(id, pixels, cx, cy, color);
+        }
+    }
+
+    void draw(Shape shape, float cx, float cy, float size, uint32_t color, bool filled, const Badge& badge,
+              uint32_t textColor) {
+        float k = UiRender::uiScale * UiRender::pixelScale();
+        int pixels = std::max(1, (int) std::lround(size * k));
+        Composite composite = compose(shape, pixels, filled, badge);
+        if (composite.id == 0) {
+            draw(shape, cx, cy, size, color, filled);
+            return;
+        }
+        float x = cx - (float) pixels * 0.5f / k;
+        float y = cy - (float) pixels * 0.5f / k - (float) composite.rise / k;
+        if (UiRender::scaleFactor == 1.0f) {
+            x = std::floor(x * k + 0.5f) / k;
+            y = std::floor(y * k + 0.5f) / k;
+        }
+        float w = (float) composite.width / k;
+        float h = (float) composite.height / k;
+        UiRender::texture(composite.id, x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, color);
+        if (composite.textId != 0) {
+            UiRender::texture(composite.textId, x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, textColor);
+        }
+    }
+
+    void morph(float t, float cx, float cy, float size, uint32_t color) {
+        float k = UiRender::uiScale * UiRender::pixelScale();
+        int pixels = std::max(1, (int) std::lround(size * k));
+        int step = (int) std::lround(std::clamp(t, 0.0f, 1.0f) * MORPH_STEPS);
+        std::tuple<int, int, bool, int> key{MORPH_KEY + step, pixels, false, strokeKey(pixels, STROKE)};
+        uint32_t id = 0;
+        auto found = textures.find(key);
+        if (found != textures.end()) {
+            id = found->second;
+        } else {
+            std::pair<int, int> hintKey{pixels, strokeKey(pixels, STROKE)};
+            auto known = morphHints.find(hintKey);
+            if (known == morphHints.end()) {
+                known = morphHints
+                                .emplace(hintKey,
+                                         std::make_pair(hintOf(morphSource(0.0f, pixels), pixels),
+                                                        hintOf(morphSource(1.0f, pixels), pixels)))
+                                .first;
+            }
+            float f = (float) step / MORPH_STEPS;
+            Hint hint{known->second.first.x + (known->second.second.x - known->second.first.x) * f,
+                      known->second.first.y + (known->second.second.y - known->second.first.y) * f};
+            id = rasterize(key, morphSource(f, pixels), pixels, &hint);
+        }
+        if (id != 0) {
+            place(id, pixels, cx, cy, color);
+        }
+    }
+
+    void shutdown() {
+        for (auto& [key, id] : textures) {
+            if (id != 0 && UiGL::loaded()) {
+                GLuint name = id;
+                UiGL::DeleteTextures(1, &name);
+            }
+        }
+        releaseBadges();
+        textures.clear();
+        morphHints.clear();
+        if (rasterizer != nullptr) {
+            nsvgDeleteRasterizer(rasterizer);
+            rasterizer = nullptr;
+        }
+    }
+}

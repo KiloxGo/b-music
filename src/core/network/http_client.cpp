@@ -1,0 +1,543 @@
+#include <core/network/http.hpp>
+
+#include <curl/curl.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+namespace b_music_base_ncm {
+
+namespace {
+
+class CurlGlobalGuard {
+public:
+  CurlGlobalGuard() { curl_global_init(CURL_GLOBAL_DEFAULT); }
+  ~CurlGlobalGuard() { curl_global_cleanup(); }
+};
+
+void ensure_curl_global() {
+  static CurlGlobalGuard guard;
+  (void)guard;
+}
+
+std::string to_lower_ascii(std::string_view sv) {
+  std::string out;
+  out.reserve(sv.size());
+  for (unsigned char c : sv) {
+    out.push_back(static_cast<char>(std::tolower(c)));
+  }
+  return out;
+}
+
+std::string trim_ascii(std::string_view sv) {
+  std::size_t start = 0;
+  while (start < sv.size() &&
+         std::isspace(static_cast<unsigned char>(sv[start])) != 0) {
+    ++start;
+  }
+  std::size_t end = sv.size();
+  while (end > start &&
+         std::isspace(static_cast<unsigned char>(sv[end - 1])) != 0) {
+    --end;
+  }
+  return std::string(sv.substr(start, end - start));
+}
+
+std::size_t curl_write_cb(char *ptr, std::size_t size, std::size_t nmemb,
+                          void *userdata) {
+  const std::size_t total = size * nmemb;
+  auto *buf = static_cast<std::vector<std::uint8_t> *>(userdata);
+  buf->insert(buf->end(), reinterpret_cast<const std::uint8_t *>(ptr),
+              reinterpret_cast<const std::uint8_t *>(ptr) + total);
+  return total;
+}
+
+std::size_t curl_header_cb(char *buffer, std::size_t size, std::size_t nitems,
+                           void *userdata) {
+  const std::size_t total = size * nitems;
+  auto *headers =
+      static_cast<std::map<std::string, std::vector<std::string>> *>(userdata);
+  std::string_view line(buffer, total);
+  const auto colon = line.find(':');
+  if (colon != std::string_view::npos) {
+    const std::string key = to_lower_ascii(trim_ascii(line.substr(0, colon)));
+    const std::string val = trim_ascii(line.substr(colon + 1));
+    if (!key.empty()) {
+      (*headers)[key].push_back(val);
+    }
+  }
+  return total;
+}
+
+std::string generate_request_id() {
+  const auto rnd = crypto::random_bytes(4);
+  const std::uint32_t v = (static_cast<std::uint32_t>(rnd[0]) << 24U) |
+                          (static_cast<std::uint32_t>(rnd[1]) << 16U) |
+                          (static_cast<std::uint32_t>(rnd[2]) << 8U) |
+                          static_cast<std::uint32_t>(rnd[3]);
+  return std::to_string(10000000U + (v % 90000000U));
+}
+
+nlohmann::json build_client_header_json(const HttpConfig &cfg,
+                                        const CookieJar &jar,
+                                        std::string_view url,
+                                        const std::string &anti_cheat_token) {
+  nlohmann::json header = nlohmann::json::object();
+  header["os"] = "pc";
+  header["appver"] = cfg.app_ver_full;
+  header["deviceId"] = cfg.device_id;
+  header["requestId"] = generate_request_id();
+  header["clientSign"] = cfg.client_sign;
+  header["osver"] = cfg.os_ver;
+  header["Nm-GCore-Status"] = "1";
+
+  if (!anti_cheat_token.empty()) {
+    header["X-antiCheatToken"] = anti_cheat_token;
+  }
+
+  const auto music_u = jar.cookie_value("MUSIC_U", url);
+  const auto music_a = jar.cookie_value("MUSIC_A", url);
+  const auto csrf = jar.cookie_value("__csrf");
+
+  if (music_u.has_value() && !music_u->empty()) {
+    header["MUSIC_U"] = *music_u;
+  } else if (music_a.has_value() && !music_a->empty()) {
+    header["MUSIC_A"] = *music_a;
+  }
+  if (csrf.has_value() && !csrf->empty()) {
+    header["__csrf"] = *csrf;
+  }
+  if (url.find("/login/token/refresh") != std::string_view::npos) {
+    const auto music_r_u = jar.cookie_value("MUSIC_R_U");
+    if (music_r_u.has_value() && !music_r_u->empty()) {
+      header["MUSIC_R_U"] = *music_r_u;
+    }
+  }
+  return header;
+}
+
+std::string json_object_to_form(const nlohmann::json &obj) {
+  std::string out;
+  if (!obj.is_object()) {
+    return out;
+  }
+  for (auto it = obj.begin(); it != obj.end(); ++it) {
+    if (!out.empty()) {
+      out.push_back('&');
+    }
+    std::string val_str;
+    if (it.value().is_string()) {
+      val_str = it.value().get<std::string>();
+    } else if (it.value().is_boolean()) {
+      val_str = it.value().get<bool>() ? "true" : "false";
+    } else if (it.value().is_null()) {
+      val_str.clear();
+    } else {
+      val_str = it.value().dump();
+    }
+    out += crypto::url_encode(it.key()) + "=" + crypto::url_encode(val_str);
+  }
+  return out;
+}
+
+std::filesystem::path default_aegis_pubkey_path() {
+#if defined(_WIN32)
+  if (const char *local_app = std::getenv("LOCALAPPDATA");
+      local_app != nullptr && *local_app != '\0') {
+    return std::filesystem::path(local_app) / "NetEase" / "CloudMusic" /
+           "Aegis" / "pubkey";
+  }
+#endif
+  return {};
+}
+
+}
+
+HttpClient::HttpClient(HttpConfig config, std::shared_ptr<CookieJar> cookie_jar)
+    : config_(std::move(config)),
+      cookie_jar_(cookie_jar ? std::move(cookie_jar)
+                             : std::make_shared<CookieJar>()),
+      xeapi_pubkey_(crypto::xeapi_default_public_key()) {
+  ensure_curl_global();
+  (void)load_local_xeapi_public_key();
+}
+
+HttpClient::~HttpClient() = default;
+
+HttpConfig HttpClient::config() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return config_;
+}
+
+void HttpClient::set_config(HttpConfig config) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  config_ = std::move(config);
+}
+
+void HttpClient::set_xeapi_public_key(crypto::XeapiPublicKey pubkey) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  xeapi_pubkey_ = std::move(pubkey);
+}
+
+crypto::XeapiPublicKey HttpClient::xeapi_public_key() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return xeapi_pubkey_;
+}
+
+Result<crypto::XeapiPublicKey> HttpClient::load_local_xeapi_public_key(
+    const std::filesystem::path &pubkey_path) {
+  const auto target =
+      pubkey_path.empty() ? default_aegis_pubkey_path() : pubkey_path;
+  if (target.empty()) {
+    return make_error(Errc::NotFound, "No local Aegis pubkey path configured");
+  }
+  std::ifstream ifs(target, std::ios::in | std::ios::binary);
+  if (!ifs.is_open()) {
+    return make_error(Errc::NotFound, "Local Aegis pubkey file not found",
+                      target.string());
+  }
+  std::ostringstream oss;
+  oss << ifs.rdbuf();
+  const auto parsed = nlohmann::json::parse(oss.str(), nullptr, false);
+  if (parsed.is_discarded() || !parsed.is_object()) {
+    return make_error(Errc::JsonParseError, "Invalid Aegis pubkey JSON",
+                      target.string());
+  }
+
+  crypto::XeapiPublicKey pk = crypto::xeapi_default_public_key();
+  if (parsed.contains("publicKey") && parsed["publicKey"].is_string()) {
+    pk.public_key = parsed["publicKey"].get<std::string>();
+  }
+  if (parsed.contains("version")) {
+    if (parsed["version"].is_string()) {
+      pk.version = parsed["version"].get<std::string>();
+    } else if (parsed["version"].is_number_integer()) {
+      pk.version = std::to_string(parsed["version"].get<std::int64_t>());
+    }
+  }
+  if (parsed.contains("sk") && parsed["sk"].is_string()) {
+    pk.sk = parsed["sk"].get<std::string>();
+  }
+  if (parsed.contains("nextUpdateTime") &&
+      parsed["nextUpdateTime"].is_number_integer()) {
+    pk.next_update_time = parsed["nextUpdateTime"].get<std::int64_t>();
+  }
+
+  set_xeapi_public_key(pk);
+  return pk;
+}
+
+crypto::XeapiSession HttpClient::xeapi_session() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return xeapi_session_;
+}
+
+void HttpClient::set_xeapi_session(crypto::XeapiSession session) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  xeapi_session_ = std::move(session);
+}
+
+void HttpClient::clear_xeapi_session() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  xeapi_session_ = {};
+}
+
+std::string HttpClient::choose_user_agent(UserAgentType ua,
+                                          std::string_view app_ver) {
+  switch (ua) {
+  case UserAgentType::Pc:
+    return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_6) "
+           "AppleWebKit/605.1.15 "
+           "(KHTML, like Gecko) Version/13.1.2 Safari/605.1.15";
+  case UserAgentType::Mobile:
+    return "Mozilla/5.0 (iPhone; CPU iPhone OS 13_5_1 like Mac OS X) "
+           "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.1.1 "
+           "Mobile/15E148 Safari/604.1";
+  case UserAgentType::Client:
+    return "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 "
+           "(KHTML, like Gecko) Safari/537.36 Chrome/91.0.4472.164 "
+           "NeteaseMusicDesktop/" +
+           std::string(app_ver);
+  }
+  return "Mozilla/5.0";
+}
+
+Result<HttpResponse> HttpClient::raw_request(
+    HttpMethod method, std::string_view url, std::string_view body,
+    const std::vector<std::pair<std::string, std::string>> &headers,
+    bool include_cookies) {
+  ensure_curl_global();
+  const HttpConfig cfg = config();
+
+  CURL *easy = curl_easy_init();
+  if (easy == nullptr) {
+    return make_error(Errc::NetworkFailure, "curl_easy_init failed");
+  }
+
+  HttpResponse response{};
+  std::string url_str(url);
+  std::string body_str(body);
+
+  curl_easy_setopt(easy, CURLOPT_URL, url_str.c_str());
+  curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+  curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, cfg.connect_timeout_ms);
+  curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS,
+                   cfg.connect_timeout_ms + cfg.read_timeout_ms);
+  curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION,
+                   cfg.follow_redirects ? 1L : 0L);
+  curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, cfg.verify_tls ? 1L : 0L);
+  curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, cfg.verify_tls ? 2L : 0L);
+  curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "gzip, deflate");
+
+  if (!cfg.proxy_url.empty()) {
+    const std::string clean_proxy = trim_ascii(cfg.proxy_url);
+    curl_easy_setopt(easy, CURLOPT_PROXY, clean_proxy.c_str());
+  } else {
+    const bool is_https = url_str.starts_with("https://");
+    const char *env_p =
+        is_https ? std::getenv("https_proxy") : std::getenv("http_proxy");
+    if (env_p == nullptr || *env_p == '\0') {
+      env_p = is_https ? std::getenv("HTTPS_PROXY") : std::getenv("HTTP_PROXY");
+    }
+    if (env_p != nullptr && *env_p != '\0') {
+      const std::string clean_proxy = trim_ascii(env_p);
+      curl_easy_setopt(easy, CURLOPT_PROXY, clean_proxy.c_str());
+    }
+  }
+
+  if (method == HttpMethod::Post) {
+    curl_easy_setopt(easy, CURLOPT_POST, 1L);
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDS, body_str.data());
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE,
+                     static_cast<long>(body_str.size()));
+  } else if (method == HttpMethod::Put) {
+    curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, "PUT");
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDS, body_str.data());
+    curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE,
+                     static_cast<long>(body_str.size()));
+  } else {
+    curl_easy_setopt(easy, CURLOPT_HTTPGET, 1L);
+  }
+
+  struct curl_slist *header_list = nullptr;
+  for (const auto &[k, v] : headers) {
+    const std::string line = k + ": " + v;
+    header_list = curl_slist_append(header_list, line.c_str());
+  }
+  if (include_cookies && cookie_jar_) {
+    const std::string cookie_hdr = cookie_jar_->request_cookie_header(url);
+    if (!cookie_hdr.empty()) {
+      const std::string line = "Cookie: " + cookie_hdr;
+      header_list = curl_slist_append(header_list, line.c_str());
+    }
+  }
+  if (header_list != nullptr) {
+    curl_easy_setopt(easy, CURLOPT_HTTPHEADER, header_list);
+  }
+
+  curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, curl_write_cb);
+  curl_easy_setopt(easy, CURLOPT_WRITEDATA, &response.raw_bytes);
+  curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, curl_header_cb);
+  curl_easy_setopt(easy, CURLOPT_HEADERDATA, &response.headers);
+
+  const CURLcode code = curl_easy_perform(easy);
+  long http_status = 0;
+  if (code == CURLE_OK) {
+    curl_easy_getinfo(easy, CURLINFO_RESPONSE_CODE, &http_status);
+  }
+
+  if (header_list != nullptr) {
+    curl_slist_free_all(header_list);
+  }
+  curl_easy_cleanup(easy);
+
+  if (code != CURLE_OK) {
+    return make_error(Errc::NetworkFailure, curl_easy_strerror(code), url_str);
+  }
+
+  response.status_code = static_cast<int>(http_status);
+
+  if (include_cookies && cookie_jar_) {
+    if (const auto it = response.headers.find("set-cookie");
+        it != response.headers.end() && !it->second.empty()) {
+      cookie_jar_->add_set_cookie_headers(it->second);
+      if (cfg.auto_save_cookies) {
+        (void)cookie_jar_->save_encrypted_file(cfg.cookie_file_path);
+      }
+    }
+  }
+
+  if (crypto::is_gzip_compressed(response.raw_bytes)) {
+    auto inflated = crypto::gzip_decompress(response.raw_bytes);
+    if (inflated) {
+      response.raw_bytes = std::move(*inflated);
+      response.decompressed = true;
+    }
+  }
+
+  response.body.assign(
+      reinterpret_cast<const char *>(response.raw_bytes.data()),
+      response.raw_bytes.size());
+  return response;
+}
+
+Result<HttpResponse> HttpClient::api_request(const ApiRequestOptions &options) {
+  const HttpConfig cfg = config();
+  std::string body_data;
+  std::vector<std::pair<std::string, std::string>> headers;
+
+  headers.emplace_back("Accept", "*/*");
+  headers.emplace_back("User-Agent",
+                       choose_user_agent(options.ua, cfg.app_ver_full));
+  if (!cfg.real_ip.empty()) {
+    headers.emplace_back("X-Real-IP", cfg.real_ip);
+    headers.emplace_back("X-Forwarded-For", cfg.real_ip);
+  }
+
+  if (options.method == HttpMethod::Post) {
+    headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+  }
+
+  if (options.crypto == EncryptionMode::Weapi) {
+    BMN_TRY_ASSIGN(const auto payload,
+                   crypto::weapi_encrypt(options.json_data));
+    body_data = payload.to_form_body();
+    if (options.url.find("music.163.com") != std::string::npos) {
+      headers.emplace_back("Referer", "https://music.163.com");
+    }
+  } else if (options.crypto == EncryptionMode::Eapi) {
+    nlohmann::json obj = nlohmann::json::parse(
+        options.json_data.empty() ? "{}" : options.json_data, nullptr, false);
+    if (obj.is_discarded() || !obj.is_object()) {
+      return make_error(Errc::InvalidArgument, "Invalid EAPI JSON payload");
+    }
+
+    std::string anti_cheat;
+    if (options.need_anti_cheat_token) {
+      anti_cheat = crypto::watchman_generate_token();
+      headers.emplace_back("X-antiCheatToken", anti_cheat);
+      obj["checkToken"] = anti_cheat;
+    }
+
+    obj["e_r"] = options.encrypted_response;
+    obj["https"] = "true";
+    obj["header"] =
+        build_client_header_json(cfg, *cookie_jar_, options.url, anti_cheat);
+
+    headers.emplace_back("Origin", "orpheus://orpheus");
+    headers.emplace_back(
+        "MConfig-Info",
+        "{\"IuRPVVmc3WWul9fT\":{\"version\":401408,\"appver\":\"" +
+            cfg.app_ver_full + "\"}}");
+    headers.emplace_back("MG-Product-Name", "music");
+    headers.emplace_back("Nm-GCore-Status", "1");
+
+    const std::string api_path =
+        options.api_path.empty() ? "/api" : options.api_path;
+    BMN_TRY_ASSIGN(body_data,
+                   crypto::eapi_encrypt_request(api_path, obj.dump()));
+  } else if (options.crypto == EncryptionMode::Xeapi) {
+    nlohmann::json obj = nlohmann::json::parse(
+        options.json_data.empty() ? "{}" : options.json_data, nullptr, false);
+    if (obj.is_discarded() || !obj.is_object()) {
+      return make_error(Errc::InvalidArgument, "Invalid XEAPI JSON payload");
+    }
+
+    std::string anti_cheat;
+    if (options.need_anti_cheat_token) {
+      anti_cheat = crypto::watchman_generate_token();
+      headers.emplace_back("X-antiCheatToken", anti_cheat);
+      obj["checkToken"] = anti_cheat;
+    }
+
+    obj["e_r"] = options.encrypted_response ? "true" : "false";
+    obj["header"] =
+        build_client_header_json(cfg, *cookie_jar_, options.url, anti_cheat)
+            .dump();
+
+    const std::string form_body = json_object_to_form(obj);
+    std::string query_string;
+    if (const auto qpos = options.url.find('?'); qpos != std::string::npos) {
+      query_string = options.url.substr(qpos + 1);
+    }
+
+    const auto pubkey = xeapi_public_key();
+    const auto session = xeapi_session();
+    BMN_TRY_ASSIGN(body_data,
+                   crypto::xeapi_encrypt_request(form_body, query_string,
+                                                 pubkey, session, "pc"));
+
+    headers.emplace_back("Origin", "orpheus://orpheus");
+    headers.emplace_back("X-Client-Enc-State", "ENCRYPTED");
+    headers.emplace_back("x-aeapi", "true");
+    headers.emplace_back("x-os", "pc");
+    headers.emplace_back("x-appver", cfg.app_ver_full);
+    headers.emplace_back(
+        "MConfig-Info",
+        "{\"IuRPVVmc3WWul9fT\":{\"version\":7340032,\"appver\":\"" +
+            cfg.app_ver_full + "\"}}");
+  } else {
+    body_data = options.json_data;
+  }
+
+  for (const auto &kv : options.extra_headers) {
+    headers.push_back(kv);
+  }
+
+  BMN_TRY_ASSIGN(auto resp, raw_request(options.method, options.url, body_data,
+                                        headers, true));
+
+  if (options.crypto == EncryptionMode::Xeapi) {
+    const auto ssid_it = resp.headers.find("x-encr-ssid");
+    const auto sskey_it = resp.headers.find("x-encr-sskey");
+    if (ssid_it != resp.headers.end() && !ssid_it->second.empty() &&
+        sskey_it != resp.headers.end() && !sskey_it->second.empty()) {
+      crypto::XeapiSession next_sess{};
+      next_sess.session_id = ssid_it->second.back();
+      const std::string &raw_key = sskey_it->second.back();
+      if (raw_key.size() == 16) {
+        next_sess.session_key = raw_key;
+      } else {
+        auto decoded = crypto::base64_decode(raw_key);
+        if (decoded && decoded->size() == 16) {
+          next_sess.session_key.assign(
+              reinterpret_cast<const char *>(decoded->data()), decoded->size());
+        }
+      }
+      if (!next_sess.session_id.empty() && next_sess.session_key.size() == 16) {
+        set_xeapi_session(std::move(next_sess));
+      }
+    }
+  }
+
+  if ((options.crypto == EncryptionMode::Eapi ||
+       options.crypto == EncryptionMode::Xeapi) &&
+      !resp.raw_bytes.empty()) {
+    std::size_t first_non_ws = 0;
+    while (first_non_ws < resp.raw_bytes.size() &&
+           std::isspace(resp.raw_bytes[first_non_ws]) != 0) {
+      ++first_non_ws;
+    }
+    const bool looks_json = first_non_ws < resp.raw_bytes.size() &&
+                            (resp.raw_bytes[first_non_ws] == '{' ||
+                             resp.raw_bytes[first_non_ws] == '[');
+    if (!looks_json && (resp.raw_bytes.size() % 16 == 0)) {
+      auto dec = crypto::eapi_decrypt_response(resp.raw_bytes);
+      if (dec) {
+        resp.decrypted = true;
+        resp.decompressed = resp.decompressed || dec->compressed;
+        resp.raw_bytes = std::move(dec->body);
+        resp.body.assign(reinterpret_cast<const char *>(resp.raw_bytes.data()),
+                         resp.raw_bytes.size());
+      }
+    }
+  }
+
+  return resp;
+}
+
+}

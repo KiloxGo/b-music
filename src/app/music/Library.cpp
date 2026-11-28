@@ -1,0 +1,176 @@
+#include "app/music/Library.h"
+#include "app/music/Account.h"
+#include "app/music/Albums.h"
+#include "app/music/Artists.h"
+#include "app/music/Home.h"
+#include "app/music/Events.h"
+#include "app/music/Shelf.h"
+#include "app/music/Users.h"
+#include "app/music/MusicApi.h"
+#include "app/music/Playlists.h"
+#include "app/system/Notices.h"
+
+#include <algorithm>
+#include <unordered_set>
+#include <utility>
+
+namespace Library {
+
+    namespace {
+        constexpr int PAGE_SIZE = 100;
+        constexpr int MAX_PLAYLISTS = 2000;
+        constexpr int LIKED_TYPE = 5;
+
+        std::vector<Playlist> createdList;
+        std::vector<Playlist> subscribedList;
+        std::int64_t likedId = 0;
+        std::unordered_set<std::int64_t> likedSongs;
+        int generation = 0;
+    }
+
+    const std::vector<Playlist>& created() {
+        return createdList;
+    }
+
+    const std::vector<Playlist>& subscribed() {
+        return subscribedList;
+    }
+
+    std::int64_t liked() {
+        return likedId;
+    }
+
+    void refresh() {
+        std::int64_t uid = Account::profile().userId;
+        if (uid <= 0) {
+            clear();
+            return;
+        }
+        int serial = ++generation;
+        MusicApi::post(
+                [uid, serial](MusicApi::Client& client, std::stop_token stop) -> AsyncTasks::Continuation {
+                    std::vector<Playlist> mine;
+                    std::vector<Playlist> others;
+                    std::int64_t likedPlaylist = 0;
+                    bool loaded = false;
+                    for (int offset = 0; offset < MAX_PLAYLISTS && !stop.stop_requested();) {
+                        auto page = client.get_user_playlists(uid, PAGE_SIZE, offset);
+                        if (!page || !page->is_success) {
+                            break;
+                        }
+                        loaded = true;
+                        for (const b_music_base_ncm::PlaylistSummary& summary : page->playlists) {
+                            if (summary.creator.user_id == uid && summary.special_type == LIKED_TYPE) {
+                                likedPlaylist = summary.id;
+                                continue;
+                            }
+                            Playlist entry{summary.id, summary.name, summary.cover_img_url};
+                            (summary.creator.user_id == uid ? mine : others).push_back(std::move(entry));
+                        }
+                        if (!page->more || page->playlists.empty()) {
+                            break;
+                        }
+                        offset += (int) page->playlists.size();
+                    }
+                    if (!loaded) {
+                        return nullptr;
+                    }
+                    return [serial, mine = std::move(mine), others = std::move(others), likedPlaylist]() mutable {
+                        if (serial != generation) {
+                            return;
+                        }
+                        createdList = std::move(mine);
+                        subscribedList = std::move(others);
+                        likedId = likedPlaylist;
+                    };
+                },
+                nullptr);
+        MusicApi::request<std::vector<std::int64_t>>(
+                [uid](MusicApi::Client& client) { return client.get_like_list(uid); },
+                [serial](MusicApi::Result<std::vector<std::int64_t>> result) {
+                    if (serial != generation || !result) {
+                        return;
+                    }
+                    likedSongs = std::unordered_set<std::int64_t>(result->begin(), result->end());
+                });
+    }
+
+    void clear() {
+        ++generation;
+        Playlists::clear();
+        Albums::clear();
+        Artists::clear();
+        Users::clear();
+        Home::clear();
+        Events::clear();
+        Shelf::clear();
+        createdList.clear();
+        subscribedList.clear();
+        likedId = 0;
+        likedSongs.clear();
+    }
+
+    bool likes(std::int64_t song) {
+        return likedSongs.count(song) != 0;
+    }
+
+    void like(std::int64_t song, bool on) {
+        if (on) {
+            likedSongs.insert(song);
+        } else {
+            likedSongs.erase(song);
+        }
+        int serial = generation;
+        MusicApi::request<bool>([song, on](MusicApi::Client& client) { return client.like_song(song, on); },
+                                [song, on, serial](MusicApi::Result<bool> result) {
+                                    if (result && *result) {
+                                        return;
+                                    }
+                                    if (serial == generation) {
+                                        if (on) {
+                                            likedSongs.erase(song);
+                                        } else {
+                                            likedSongs.insert(song);
+                                        }
+                                    }
+                                    Notices::add(Notices::Kind::Failed, "操作失败，请稍后重试", 3000);
+                                });
+    }
+
+    bool owns(std::int64_t playlist) {
+        if (playlist == likedId) {
+            return true;
+        }
+        return std::any_of(createdList.begin(), createdList.end(),
+                           [playlist](const Playlist& entry) { return entry.id == playlist; });
+    }
+
+    bool subscribes(std::int64_t playlist) {
+        return std::any_of(subscribedList.begin(), subscribedList.end(),
+                           [playlist](const Playlist& entry) { return entry.id == playlist; });
+    }
+
+    void subscribe(const Playlist& playlist, bool on) {
+        auto place = [](const Playlist& entry, bool add) {
+            subscribedList.erase(std::remove_if(subscribedList.begin(), subscribedList.end(),
+                                                [&entry](const Playlist& other) { return other.id == entry.id; }),
+                                 subscribedList.end());
+            if (add) {
+                subscribedList.insert(subscribedList.begin(), entry);
+            }
+        };
+        place(playlist, on);
+        int serial = generation;
+        std::int64_t id = playlist.id;
+        MusicApi::request<bool>([id, on](MusicApi::Client& client) { return client.subscribe_playlist(id, on); },
+                                [playlist, on, serial, place](MusicApi::Result<bool> result) {
+                                    if (result && *result) {
+                                        return;
+                                    }
+                                    if (serial == generation) {
+                                        place(playlist, !on);
+                                    }
+                                    Notices::add(Notices::Kind::Failed, "操作失败，请稍后重试", 3000);
+                                });
+    }
+}
