@@ -32,7 +32,19 @@ namespace SvgIcon {
         Comment,
         ChevronLeft,
         Calendar,
-        Settings
+        Settings,
+        Lock,
+        LockOpen,
+        TextSmaller,
+        TextLarger,
+        Captions,
+        AlignLeft,
+        AlignCenter,
+        AlignRight,
+        Rows1,
+        Rows2,
+        Rows3,
+        Rows5
     };
 
     constexpr float STROKE = 1.6f;
@@ -62,5 +74,6 @@ namespace SvgIcon {
     void draw(Shape shape, float cx, float cy, float size, uint32_t color, bool filled, const Badge& badge,
               uint32_t textColor);
     void morph(float t, float cx, float cy, float size, uint32_t color);
+    void lock(float open, float cx, float cy, float size, uint32_t color);
     void shutdown();
 }

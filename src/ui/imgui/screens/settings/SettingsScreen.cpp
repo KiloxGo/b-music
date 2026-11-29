@@ -15,6 +15,7 @@
 #include "ui/imgui/panel/UiRender.h"
 #include "ui/imgui/panel/UiTheme.h"
 #include "ui/imgui/panel/UiWidgets.h"
+#include "ui/imgui/screens/lyrics/DesktopLyrics.h"
 #include "ui/imgui/screens/player/PlayerBar.h"
 #include "ui/imgui/screens/shell/Appearance.h"
 #include "ui/imgui/screens/shell/FileDialog.h"
@@ -169,6 +170,41 @@ namespace SettingsScreen {
                         Lyrics::reload();
                     },
                     y, blocked);
+            if (!DesktopLyrics::supported()) {
+                return;
+            }
+            y += Page::ROW_H;
+
+            Page::label("桌面歌词", y);
+            toggle(
+                    "settings#desktopLyrics", [] { return DesktopLyrics::enabled(); },
+                    [](bool on) { DesktopLyrics::setEnabled(on); }, y, blocked);
+            y += Page::ROW_H;
+
+            Page::label("桌面歌词显示行数", y);
+            select("settings#desktopLines",
+                   ModeBinding::mapped<int>(
+                           "settings#desktopLines", [] { return DesktopLyrics::lines(); },
+                           [](int count) { DesktopLyrics::setLines(count); },
+                           {{1, "1 句"}, {2, "2 句"}, {3, "3 句"}, {5, "5 句"}}),
+                   y, blocked);
+            y += Page::ROW_H;
+
+            Page::label("桌面歌词对齐方式", y);
+            select("settings#desktopAlign",
+                   ModeBinding::mapped<int>(
+                           "settings#desktopAlign", [] { return DesktopLyrics::align(); },
+                           [](int value) { DesktopLyrics::setAlign(value); },
+                           {{DesktopLyrics::ALIGN_LEFT, "左对齐"},
+                            {DesktopLyrics::ALIGN_CENTER, "居中"},
+                            {DesktopLyrics::ALIGN_RIGHT, "右对齐"}}),
+                   y, blocked);
+            y += Page::ROW_H;
+
+            Page::label("锁定桌面歌词", y);
+            toggle(
+                    "settings#desktopLocked", [] { return DesktopLyrics::locked(); },
+                    [](bool on) { DesktopLyrics::setLocked(on); }, y, blocked);
         }
 
         void networkRows(float y, bool blocked) {
@@ -318,7 +354,9 @@ namespace SettingsScreen {
 
         void drawSection(int section, bool covered) {
             switch (section) {
-                case SECTION_LYRICS: cardPage("settings#lyrics", 2, covered, lyricsRows); break;
+                case SECTION_LYRICS:
+                    cardPage("settings#lyrics", DesktopLyrics::supported() ? 6 : 2, covered, lyricsRows);
+                    break;
                 case SECTION_DOWNLOADS: cardPage("settings#downloads", 4, covered, downloadRows); break;
                 case SECTION_NETWORK: cardPage("settings#network", 1, covered, networkRows); break;
                 case SECTION_LOOK: cardPage("settings#look", 5, covered, lookRows); break;

@@ -302,9 +302,11 @@ namespace ImGuiApp {
                 framesSinceRefresh = 0;
                 frameMs = window.refreshMs();
             }
+            bool sighted = window.visible() && !window.occluded();
             bool lively = UiState::animating() || Notifications::active() || sinceMs(lastInput) < INPUT_GRACE_MS;
-            double themeMs = ThemeRuntime::frameInterval(foreground, window.visible());
-            if (lively && foreground) {
+            bool watched = UiState::live() && sighted;
+            double themeMs = ThemeRuntime::frameInterval(foreground, sighted);
+            if (watched || (lively && foreground)) {
                 holdUntil(started, frameMs);
             } else if (themeMs > 0.0) {
                 sleepUntil(started, std::max(frameMs, themeMs));

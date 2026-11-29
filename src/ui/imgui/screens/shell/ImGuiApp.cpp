@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/shell/ImGuiApp.h"
+#include "ui/imgui/screens/lyrics/DesktopLyrics.h"
 #include "ui/imgui/screens/shell/Appearance.h"
 #include "ui/imgui/screens/shell/BorderlessWindow.h"
 #include "ui/imgui/screens/shell/Covers.h"
@@ -29,10 +30,12 @@
 #include "ui/imgui/panel/UiTheme.h"
 
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_win32.h"
 
 #include <GL/gl.h>
+#include <dwmapi.h>
 
 #include <algorithm>
 #include <chrono>
@@ -46,6 +49,62 @@ namespace {
     constexpr double INPUT_GRACE_MS = 600.0;
     constexpr double MODAL_FRAME_MS = 1000.0 / 60.0;
     constexpr double MODAL_IDLE_MS = 100.0;
+    constexpr double SIGHT_CHECK_MS = 250.0;
+
+    bool cloaked(HWND hwnd) {
+        DWORD value = 0;
+        return SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &value, sizeof(value))) && value != 0;
+    }
+
+    bool frameOf(HWND hwnd, RECT& rect) {
+        if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rect, sizeof(rect)))) {
+            return true;
+        }
+        return GetWindowRect(hwnd, &rect) != FALSE;
+    }
+
+    BOOL CALLBACK addMonitor(HMONITOR, HDC, LPRECT bounds, LPARAM data) {
+        HRGN screens = reinterpret_cast<HRGN>(data);
+        HRGN one = CreateRectRgnIndirect(bounds);
+        CombineRgn(screens, screens, one, RGN_OR);
+        DeleteObject(one);
+        return TRUE;
+    }
+
+    bool covered(HWND hwnd) {
+        RECT own;
+        if (!frameOf(hwnd, own)) {
+            return false;
+        }
+        HRGN left = CreateRectRgnIndirect(&own);
+        HRGN screens = CreateRectRgn(0, 0, 0, 0);
+        EnumDisplayMonitors(nullptr, nullptr, addMonitor, reinterpret_cast<LPARAM>(screens));
+        int result = CombineRgn(left, left, screens, RGN_AND);
+        DeleteObject(screens);
+        for (HWND above = GetWindow(hwnd, GW_HWNDPREV); above != nullptr && result != NULLREGION;
+             above = GetWindow(above, GW_HWNDPREV)) {
+            if (!IsWindowVisible(above) || IsIconic(above) || cloaked(above)) {
+                continue;
+            }
+            LONG_PTR style = GetWindowLongPtrW(above, GWL_EXSTYLE);
+            if ((style & (WS_EX_LAYERED | WS_EX_TRANSPARENT)) != 0) {
+                continue;
+            }
+            RECT rect;
+            if (!frameOf(above, rect)) {
+                continue;
+            }
+            HRGN cut = CreateRectRgnIndirect(&rect);
+            result = CombineRgn(left, left, cut, RGN_DIFF);
+            DeleteObject(cut);
+        }
+        DeleteObject(left);
+        return result == NULLREGION;
+    }
+
+    bool inSight(HWND hwnd) {
+        return IsWindowVisible(hwnd) != FALSE && !cloaked(hwnd) && !covered(hwnd);
+    }
 
     bool foreground() {
         HWND active = GetForegroundWindow();
@@ -202,6 +261,7 @@ namespace ImGuiApp {
         MainWindow::init();
         Services::start();
         window.imguiContext = ImGui::GetCurrentContext();
+        DesktopLyrics::setHost(window.hwnd);
         bool shown = false;
         bool windowLight = false;
         auto lastInput = std::chrono::steady_clock::now();
@@ -209,6 +269,8 @@ namespace ImGuiApp {
         bool released = false;
         double frameMs = refreshMs(window.hwnd);
         int framesSinceRefresh = 0;
+        bool sighted = true;
+        auto lastSight = std::chrono::steady_clock::now();
 
         auto frame = [&]() {
             ThemeRuntime::commit();
@@ -243,6 +305,7 @@ namespace ImGuiApp {
             Covers::poll();
             ThemeShaders::frame();
             ThemeEffects::frame();
+            DesktopLyrics::frame(dpiScale);
             UiRender::uiScale = scale / (float) UiRender::guiScale();
             UiRender::begin(ImGui::GetForegroundDrawList());
             NewUi::render(MainWindow::draw);
@@ -310,17 +373,43 @@ namespace ImGuiApp {
             DestroyWindow(window.hwnd);
         };
 
+        auto lightFrame = [&]() {
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplWin32_NewFrame();
+            ImGui::NewFrame();
+            Services::poll();
+            DesktopLyrics::frame(dpiScale);
+            ImGui::EndFrame();
+        };
+        auto nextMain = std::chrono::steady_clock::now();
+        auto lastOverlay = std::chrono::steady_clock::now();
+
         while (window.pumpMessages()) {
+            auto started = std::chrono::steady_clock::now();
             if (window.minimized() || (shown && !IsWindowVisible(window.hwnd))) {
                 if (!released) {
                     released = true;
                     releaseMemory();
                 }
-                Services::poll();
+                if (DesktopLyrics::enabled() && (DesktopLyrics::busy() || sinceMs(lastOverlay) >= IDLE_FRAME_MS)) {
+                    lastOverlay = started;
+                    lightFrame();
+                    if (DesktopLyrics::busy()) {
+                        holdUntil(started, frameMs);
+                        continue;
+                    }
+                } else {
+                    Services::poll();
+                }
                 Sleep(10);
                 continue;
             }
-            auto started = std::chrono::steady_clock::now();
+            bool waiting = GImGui != nullptr && GImGui->InputEventsQueue.Size > 0;
+            if (!waiting && started < nextMain && DesktopLyrics::busy()) {
+                lightFrame();
+                holdUntil(started, frameMs);
+                continue;
+            }
             frame();
             if (sinceMs(lastInput) > 20000.0 && sinceMs(lastCompact) > 180000.0) {
                 lastCompact = std::chrono::steady_clock::now();
@@ -336,9 +425,25 @@ namespace ImGuiApp {
                 framesSinceRefresh = 0;
                 frameMs = refreshMs(window.hwnd);
             }
+            bool focused = foreground();
+            if (focused) {
+                sighted = true;
+            } else if (sinceMs(lastSight) >= SIGHT_CHECK_MS) {
+                lastSight = std::chrono::steady_clock::now();
+                sighted = inSight(window.hwnd);
+            }
             bool lively = UiState::animating() || Notifications::active() || sinceMs(lastInput) < INPUT_GRACE_MS;
-            double themeMs = ThemeRuntime::frameInterval(foreground(), IsWindowVisible(window.hwnd) != FALSE);
-            if (lively && foreground()) {
+            bool watched = UiState::live() && sighted;
+            double themeMs = ThemeRuntime::frameInterval(focused, sighted);
+            bool full = watched || (lively && focused);
+            double mainGap = full   ? 0.0
+                    : themeMs > 0.0 ? std::max(frameMs, themeMs)
+                    : lively        ? BACKGROUND_FRAME_MS
+                                    : IDLE_FRAME_MS;
+            nextMain = started +
+                    std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                               std::chrono::duration<double, std::milli>(mainGap));
+            if (full || DesktopLyrics::busy()) {
                 holdUntil(started, frameMs);
             } else if (themeMs > 0.0) {
                 sleepUntil(started, std::max(frameMs, themeMs));
@@ -354,6 +459,7 @@ namespace ImGuiApp {
         window.onClose = nullptr;
         Config::save();
 
+        DesktopLyrics::shutdown();
         UiImages::shutdown();
         Covers::shutdown();
         Logo::shutdown();

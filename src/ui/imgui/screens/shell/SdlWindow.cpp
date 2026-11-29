@@ -229,6 +229,10 @@ bool SdlWindow::focused() const {
     return window != nullptr && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
 }
 
+bool SdlWindow::occluded() const {
+    return window != nullptr && (SDL_GetWindowFlags(window) & SDL_WINDOW_OCCLUDED) != 0;
+}
+
 bool SdlWindow::sizing() const {
     return false;
 }

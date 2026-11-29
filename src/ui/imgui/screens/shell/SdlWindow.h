@@ -48,6 +48,7 @@ public:
     bool minimized() const;
     bool visible() const;
     bool focused() const;
+    bool occluded() const;
     bool sizing() const;
     bool preparingResize() const;
     void close();

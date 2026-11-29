@@ -22,6 +22,11 @@ namespace SvgIcon {
     namespace {
         constexpr float GRID = 24.0f;
         constexpr int MORPH_STEPS = 16;
+        constexpr int LOCK_KEY = 2000;
+        constexpr int LOCK_STEPS = 24;
+        constexpr float LOCK_LIFT = 0.8f;
+        constexpr float LOCK_SINK = 0.9f;
+        constexpr float LOCK_SWING = 32.0f;
         constexpr int MORPH_KEY = 1000;
 
         std::map<std::tuple<int, int, bool, int>, uint32_t> textures;
@@ -109,6 +114,34 @@ namespace SvgIcon {
                 case Shape::Calendar:
                     body = R"(<path d="M7.5 2.4v3.2"/><path d="M16.5 2.4v3.2"/><rect width="19" height="16" x="2.5" y="4" rx="2.6"/><path d="M5.5 7.3h13"/>)";
                     break;
+                case Shape::Lock:
+                    body = R"(<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>)";
+                    break;
+                case Shape::LockOpen:
+                    body = R"(<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>)";
+                    break;
+                case Shape::TextSmaller:
+                    body = R"(<path d="m14 12 4 4 4-4"/><path d="M18 16V7"/><path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"/><path d="M3.304 13h6.392"/>)";
+                    break;
+                case Shape::TextLarger:
+                    body = R"(<path d="m14 11 4-4 4 4"/><path d="M18 16V7"/><path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"/><path d="M3.304 13h6.392"/>)";
+                    break;
+                case Shape::Captions:
+                    body = R"(<rect width="18" height="14" x="3" y="5" rx="2" ry="2"/><path d="M7 15h4M15 15h2M7 11h2M13 11h4"/>)";
+                    break;
+                case Shape::AlignLeft: body = R"(<path d="M21 5H3"/><path d="M15 12H3"/><path d="M17 19H3"/>)"; break;
+                case Shape::AlignCenter: body = R"(<path d="M21 5H3"/><path d="M17 12H7"/><path d="M19 19H5"/>)"; break;
+                case Shape::AlignRight: body = R"(<path d="M21 5H3"/><path d="M21 12H9"/><path d="M21 19H7"/>)"; break;
+                case Shape::Rows1:
+                    body = R"(<path d="M4 6h16" stroke-opacity="0.18"/><path d="M4 12h16"/><path d="M4 18h16" stroke-opacity="0.18"/>)";
+                    break;
+                case Shape::Rows2: body = R"(<path d="M4 9h16"/><path d="M4 15h16" stroke-opacity="0.45"/>)"; break;
+                case Shape::Rows3:
+                    body = R"(<path d="M4 6h16" stroke-opacity="0.45"/><path d="M4 12h16"/><path d="M4 18h16" stroke-opacity="0.45"/>)";
+                    break;
+                case Shape::Rows5:
+                    body = R"(<path d="M4 4h16" stroke-opacity="0.25"/><path d="M4 8h16" stroke-opacity="0.5"/><path d="M4 12h16"/><path d="M4 16h16" stroke-opacity="0.5"/><path d="M4 20h16" stroke-opacity="0.25"/>)";
+                    break;
             }
             std::string fill = filled ? "#ffffff" : "none";
             return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill=")" +
@@ -184,6 +217,22 @@ namespace SvgIcon {
             return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width=")" +
                     strokeFor(pixels, STROKE) + R"(" stroke-linecap="round" stroke-linejoin="round"><path d=")" + path +
                     R"("/></svg>)";
+        }
+
+        std::string lockSource(float open, int pixels) {
+            float raise = LOCK_LIFT * open;
+            float sink = LOCK_SINK * std::max(0.0f, open);
+            float angle = -LOCK_SWING * open;
+            char body[320];
+            std::snprintf(
+                    body, sizeof(body),
+                    "<g transform=\"translate(0 %.3f)\"><rect width=\"18\" height=\"11\" x=\"3\" y=\"11\" rx=\"2\" "
+                    "ry=\"2\"/><path transform=\"translate(0 %.3f) rotate(%.3f 7 11)\" "
+                    "d=\"M7 11V7a5 5 0 0 1 10 0v4\"/></g>",
+                    sink, -raise, angle);
+            return R"(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width=")" +
+                    strokeFor(pixels, STROKE) + R"(" stroke-linecap="round" stroke-linejoin="round">)" + body +
+                    "</svg>";
         }
 
         void releaseBadges() {
@@ -343,6 +392,23 @@ namespace SvgIcon {
         } else {
             float f = (float) step / MORPH_STEPS;
             id = rasterize(key, morphSource(f, pixels), pixels);
+        }
+        if (id != 0) {
+            place(id, pixels, cx, cy, color);
+        }
+    }
+
+    void lock(float open, float cx, float cy, float size, uint32_t color) {
+        float k = UiRender::uiScale * UiRender::pixelScale();
+        int pixels = std::max(1, (int) std::lround(size * k));
+        int step = (int) std::lround(std::clamp(open, -0.25f, 1.25f) * LOCK_STEPS);
+        std::tuple<int, int, bool, int> key{LOCK_KEY + LOCK_STEPS + step, pixels, false, strokeKey(pixels, STROKE)};
+        uint32_t id = 0;
+        auto found = textures.find(key);
+        if (found != textures.end()) {
+            id = found->second;
+        } else {
+            id = rasterize(key, lockSource((float) step / LOCK_STEPS, pixels), pixels);
         }
         if (id != 0) {
             place(id, pixels, cx, cy, color);

@@ -430,7 +430,9 @@ namespace LyricsPage {
         float inverse = 1.0f - sheetPhase;
         float eased = heading ? 1.0f - inverse * inverse * inverse * inverse : smoothstep(sheetPhase);
         sheet = sheetFrom + ((heading ? 1.0f : 0.0f) - sheetFrom) * eased;
-        if (wanted || sheet > 0.0f) {
+        if (sheet > 0.0f && Player::current() != nullptr) {
+            UiState::keepLive();
+        } else if (wanted || sheet > 0.0f) {
             UiState::keepAnimating();
         }
     }

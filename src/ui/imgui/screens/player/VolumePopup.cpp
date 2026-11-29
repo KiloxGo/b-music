@@ -139,7 +139,7 @@ namespace VolumePopup {
             float filled = trackH * value;
             if (filled > 0.0f) {
                 UiRender::roundRect(trackX, trackTop + trackH - filled, TRACK_W, filled, TRACK_W * 0.5f,
-                                    UiTheme::accent());
+                                    UiTheme::textPrimary());
             }
             bool hovered = NewUi::hit(pickX, pickY, WIDTH, pickH);
             if (hovered || dragging) {

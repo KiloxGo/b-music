@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/lyrics/LyricsView.h"
+#include "ui/imgui/screens/lyrics/DesktopLyrics.h"
 #include "app/music/Lyrics.h"
 #include "app/player/Player.h"
 #include "app/system/Config.h"
@@ -685,6 +686,24 @@ namespace LyricsView {
             }
         }
 
+        void desktopButton(float x, float y, bool blocked) {
+            bool on = DesktopLyrics::enabled();
+            bool hovered = !blocked && NewUi::hit(x, y, TOGGLE, TOGGLE);
+            float glow = UiState::motion("lyrics#desktop", hovered ? 1.0f : 0.0f, 18.0f);
+            float active = UiState::motion("lyrics#desktopOn", on ? 1.0f : 0.0f, 14.0f);
+            float base = 0.4f + 0.52f * active;
+            SvgIcon::draw(SvgIcon::Shape::Captions, x + TOGGLE * 0.5f, y + TOGGLE * 0.5f, 17.0f,
+                          white(base + (1.0f - base) * 0.45f * glow));
+            if (hovered) {
+                UiCursor::hand();
+                Page::tooltip(on ? "关闭桌面歌词" : "打开桌面歌词", x, y, TOGGLE, TOGGLE);
+            }
+            if (!blocked && NewUi::click(x, y, TOGGLE, TOGGLE)) {
+                UiSound::request(UiSound::TICK);
+                DesktopLyrics::setEnabled(!on);
+            }
+        }
+
         void volumePanel(float x, float y, float buttonX, bool blocked) {
             if (volumeOpen && !volumeDrag && NewUi::pendingClick && !NewUi::rawHit(x, y, VOLUME_W, TOGGLE) &&
                 !NewUi::rawHit(buttonX, y, TOGGLE, TOGGLE)) {
@@ -802,7 +821,10 @@ namespace LyricsView {
         bool toggleShown = Lyrics::translated();
         float volumeY = toggleShown ? toggleY - TOGGLE - TOGGLE_GAP : toggleY;
         float panelX = toggleX - VOLUME_GAP - VOLUME_W;
+        bool desktopShown = DesktopLyrics::supported();
+        float desktopY = volumeY - TOGGLE - TOGGLE_GAP;
         bool onToggle = (toggleShown && NewUi::rawHit(toggleX, toggleY, TOGGLE, TOGGLE)) ||
+                (desktopShown && NewUi::rawHit(toggleX, desktopY, TOGGLE, TOGGLE)) ||
                 NewUi::rawHit(toggleX, volumeY, TOGGLE, TOGGLE) ||
                 ((volumeOpen || volumeDrag) && NewUi::rawHit(panelX, volumeY, VOLUME_W, TOGGLE));
         bool inside = NewUi::hit(x, y, w, h);
@@ -929,6 +951,9 @@ namespace LyricsView {
         }
         volumePanel(panelX, volumeY, toggleX, blocked);
         volumeButton(toggleX, volumeY, blocked);
+        if (desktopShown) {
+            desktopButton(toggleX, desktopY, blocked);
+        }
         if (clicked >= 0) {
             UiSound::request(UiSound::TICK);
             Player::seek(items[(size_t) clicked].start / 1000.0);

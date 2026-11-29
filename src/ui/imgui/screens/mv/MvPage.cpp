@@ -647,7 +647,9 @@ namespace MvPage {
         if (MvPlayer::takeFrame(frame)) {
             upload(frame);
         }
-        if (MvPlayer::state() == MvPlayer::State::Playing || MvPlayer::waiting()) {
+        if (MvPlayer::state() == MvPlayer::State::Playing) {
+            UiState::keepLive();
+        } else if (MvPlayer::waiting()) {
             UiState::keepAnimating();
         }
         std::int64_t id = MvPlayer::id();

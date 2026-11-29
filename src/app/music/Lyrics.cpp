@@ -136,11 +136,11 @@ namespace Lyrics {
             lines = std::move(spoken);
         }
 
-        constexpr size_t CENSORED = 4;
         constexpr const char* SCROLL_NOTICE = "歌词不支持滚动";
         constexpr const char* INSTRUMENTAL_WORD = "纯音乐";
         constexpr const char* ENJOY_WORD = "欣赏";
-        constexpr const char* MASKED[] = {"fuck", "shit"};
+        constexpr const char* MASKED[] = {"masturbate", "fuck", "shit", "bitch", "damn", "dick"};
+        constexpr const char* STAR_VARIANTS[] = {"\xEF\xBC\x8A", "\xE2\x88\x97", "\xEF\xB9\xA1", "\xE2\x9C\xB1"};
 
         bool letter(char c) {
             return std::isalpha((unsigned char) c) != 0;
@@ -161,14 +161,56 @@ namespace Lyrics {
             return true;
         }
 
-        std::string fourStars(const std::string& before, char next) {
-            char previous = before.empty() ? ' ' : before.back();
-            bool shouting = (letter(previous) || letter(next)) && (!letter(previous) || upper(previous)) &&
-                    (!letter(next) || upper(next));
-            if (shouting) {
-                return "FUCK";
+        std::string neighbour(const std::string& text, bool backwards) {
+            std::string word;
+            if (backwards) {
+                size_t end = text.size();
+                while (end > 0 && !letter(text[end - 1])) {
+                    end--;
+                }
+                size_t start = end;
+                while (start > 0 && letter(text[start - 1])) {
+                    start--;
+                }
+                return text.substr(start, end - start);
             }
-            return !letter(previous) && sentenceStart(before) ? "Fuck" : "fuck";
+            size_t start = 0;
+            while (start < text.size() && !letter(text[start])) {
+                start++;
+            }
+            size_t end = start;
+            while (end < text.size() && letter(text[end])) {
+                end++;
+            }
+            return text.substr(start, end - start);
+        }
+
+        int loudness(const std::string& word) {
+            if (word.size() < 2) {
+                return 0;
+            }
+            bool all = std::all_of(word.begin(), word.end(), [](char c) { return upper(c); });
+            return all ? 1 : -1;
+        }
+
+        std::string starWord(const std::string& before, const std::string& after, size_t length) {
+            const char* word = length == 4 ? "fuck" : length == 5 ? "bitch" : nullptr;
+            if (word == nullptr) {
+                return std::string(length, '*');
+            }
+            std::string out = word;
+            char previous = before.empty() ? ' ' : before.back();
+            int left = loudness(neighbour(before, true));
+            int right = loudness(neighbour(after, false));
+            bool shouting = (left > 0 || right > 0) && left >= 0 && right >= 0;
+            if (shouting) {
+                for (char& c : out) {
+                    c = (char) std::toupper((unsigned char) c);
+                }
+            } else if (!letter(previous) && sentenceStart(before)) {
+                out[0] = (char) std::toupper((unsigned char) out[0]);
+            }
+            return out;
         }
 
         std::string unmask(const std::string& run) {
@@ -224,7 +266,20 @@ namespace Lyrics {
             return out;
         }
 
-        std::string uncensor(const std::string& text, const std::string& context) {
+        std::string plainStars(const std::string& text) {
+            std::string out = text;
+            for (const char* variant : STAR_VARIANTS) {
+                std::string from = variant;
+                size_t at = 0;
+                while ((at = out.find(from, at)) != std::string::npos) {
+                    out.replace(at, from.size(), "*");
+                    at++;
+                }
+            }
+            return out;
+        }
+
+        std::string unmaskText(const std::string& text, const std::string& context) {
             std::string out;
             out.reserve(text.size());
             size_t at = 0;
@@ -243,20 +298,35 @@ namespace Lyrics {
                 if (run.find('*') == std::string::npos) {
                     out += run;
                 } else if (run.find_first_not_of('*') == std::string::npos) {
-                    out += run.size() == CENSORED ? fourStars(context + out, end < text.size() ? text[end] : ' ') : run;
+                    out += starWord(context + out, text.substr(end), run.size());
                 } else {
                     out += unmask(run);
                 }
                 at = end;
             }
-            return squeeze(out);
+            return out;
+        }
+
+        std::string uncensor(const std::string& text, const std::string& context) {
+            return squeeze(unmaskText(plainStars(text), context));
         }
 
         void repair(Line& line) {
             line.text = uncensor(line.text, std::string());
+            std::string joined;
+            for (Word& word : line.words) {
+                word.text = plainStars(word.text);
+                joined += word.text;
+            }
+            std::string fixed = unmaskText(joined, std::string());
+            size_t offset = 0;
+            for (Word& word : line.words) {
+                word.text = fixed.substr(offset, word.text.size());
+                offset += word.text.size();
+            }
             std::string context;
             for (Word& word : line.words) {
-                word.text = uncensor(word.text, context);
+                word.text = squeeze(word.text);
                 if (!context.empty() && context.back() == ' ') {
                     size_t lead = word.text.find_first_not_of(' ');
                     word.text.erase(0, lead == std::string::npos ? word.text.size() : lead);

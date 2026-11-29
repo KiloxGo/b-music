@@ -1,4 +1,5 @@
 #include "ui/imgui/screens/player/PlayerBar.h"
+#include "ui/imgui/screens/lyrics/DesktopLyrics.h"
 #include "ui/imgui/panel/Icon.h"
 #include "app/music/Account.h"
 #include "app/music/Comments.h"
@@ -119,7 +120,7 @@ namespace PlayerBar {
             }
             if (shown > 0.0f) {
                 UiRender::roundRect(x, top, std::max(thickness, w * shown), thickness, thickness * 0.5f,
-                                    UiTheme::accent());
+                                    UiTheme::textPrimary());
             }
             if (lit > 0.01f) {
                 float saved = UiRender::alphaMul;
@@ -180,8 +181,8 @@ namespace PlayerBar {
             UiRender::textLine(title, textX, cy - 20.0f, 20.0f, UiTheme::textPrimary(), UiFont::MEDIUM,
                                UiWidgets::TEXT_BODY);
             if (trialW > 0.0f) {
-                Page::tag("试听", textX + titleW + 6.0f, cy - 10.0f - Page::ROW_H * 0.5f, UiTheme::accentSoft(40),
-                          UiTheme::accentText(), 5.0f);
+                Page::tag("试听", textX + titleW + 6.0f, cy - 10.0f - Page::ROW_H * 0.5f, UiTheme::overlay(24),
+                          UiTheme::textSecondary(), 5.0f);
             }
             std::string artists = UiFont::fitEnd(song.artists, UiFont::MEDIUM, UiWidgets::TEXT_SMALL, room);
             float artistsW = UiFont::width(artists, UiFont::MEDIUM, UiWidgets::TEXT_SMALL);
@@ -237,8 +238,8 @@ namespace PlayerBar {
             int shape = (int) volumeShape(silent);
             bool volumeOpen = VolumePopup::isOpen();
             if (MusicRows::shapeButton("player#volume", shape, "音量", volumeX, cy, ICON_SIZE,
-                                       volumeOpen ? UiTheme::accentText() : UiTheme::textMuted(),
-                                       volumeOpen ? UiTheme::accentText() : UiTheme::textPrimary(), blocked)) {
+                                       volumeOpen ? UiTheme::textPrimary() : UiTheme::textMuted(),
+                                       UiTheme::textPrimary(), blocked)) {
                 VolumePopup::toggle(volumeX, cy - HIT * 0.5f - 4.0f);
             }
             if (!blocked && NewUi::hit(volumeX - HIT * 0.5f, cy - HIT * 0.5f, HIT, HIT) && NewUi::wheel() != 0.0f) {
@@ -271,11 +272,22 @@ namespace PlayerBar {
             std::string label = Player::level().empty() ? Player::qualityName(Player::quality()) : Player::level();
             bool menuOpen = NewUi::menuOwner == QUALITY_MENU;
             if (MusicRows::shapeButton("player#quality", (int) SvgIcon::Shape::Quality, "音质：" + label, qualityX, cy,
-                                       ICON_SIZE, menuOpen ? UiTheme::accentText() : UiTheme::textMuted(),
-                                       menuOpen ? UiTheme::accentText() : UiTheme::textPrimary(), blocked)) {
+                                       ICON_SIZE, menuOpen ? UiTheme::textPrimary() : UiTheme::textMuted(),
+                                       UiTheme::textPrimary(), blocked)) {
                 qualityMenu(qualityX + HIT * 0.5f, cy - HIT * 0.5f - 4.0f);
             }
-            float commentX = qualityX - HEART_BOX * 0.5f - HEART_GAP - ICON_SIZE * 1.15f * 0.5f;
+            float lyricsX = qualityX;
+            if (DesktopLyrics::supported()) {
+                lyricsX = qualityX - HIT - 4.0f;
+                bool desktop = DesktopLyrics::enabled();
+                if (MusicRows::shapeButton("player#desktopLyrics", (int) SvgIcon::Shape::Captions,
+                                           desktop ? "关闭桌面歌词" : "打开桌面歌词", lyricsX, cy, ICON_SIZE,
+                                           desktop ? UiTheme::textPrimary() : UiTheme::textMuted(),
+                                           UiTheme::textPrimary(), blocked)) {
+                    DesktopLyrics::setEnabled(!desktop);
+                }
+            }
+            float commentX = lyricsX - HEART_BOX * 0.5f - HEART_GAP - ICON_SIZE * 1.15f * 0.5f;
             float heartX = commentX - HEART_BOX - HEART_GAP;
             if (song.id <= 0 || heartX - HIT * 0.5f < start) {
                 return;
@@ -430,8 +442,7 @@ namespace PlayerBar {
         }
         bool queueOpen = QueuePanel::isOpen();
         if (MusicRows::shapeButton(scope + "#queue", (int) SvgIcon::Shape::ListMusic, "播放列表", cx + STEP * 2.0f, cy,
-                                   ICON_SIZE, queueOpen ? UiTheme::accentText() : rest,
-                                   queueOpen ? UiTheme::accentText() : hover, blocked)) {
+                                   ICON_SIZE, queueOpen ? hover : rest, hover, blocked)) {
             QueuePanel::toggle();
         }
     }
