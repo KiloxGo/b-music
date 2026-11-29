@@ -797,8 +797,16 @@ namespace LyricsView {
         float anchor = synced ? h * ANCHOR : m.padY * 2.0f;
         float origin = synced && scrollIndex >= 0 ? offsets[(size_t) scrollIndex] : 0.0f;
 
+        float toggleX = x + w - TOGGLE;
+        float toggleY = y + h - TOGGLE - 4.0f;
+        bool toggleShown = Lyrics::translated();
+        float volumeY = toggleShown ? toggleY - TOGGLE - TOGGLE_GAP : toggleY;
+        float panelX = toggleX - VOLUME_GAP - VOLUME_W;
+        bool onToggle = (toggleShown && NewUi::rawHit(toggleX, toggleY, TOGGLE, TOGGLE)) ||
+                NewUi::rawHit(toggleX, volumeY, TOGGLE, TOGGLE) ||
+                ((volumeOpen || volumeDrag) && NewUi::rawHit(panelX, volumeY, VOLUME_W, TOGGLE));
         bool inside = NewUi::hit(x, y, w, h);
-        float wheel = !blocked && inside ? NewUi::wheel() : 0.0f;
+        float wheel = !blocked && inside && !onToggle ? NewUi::wheel() : 0.0f;
         if (wheel != 0.0f) {
             browsing = true;
             idle = 0.0f;
@@ -834,14 +842,6 @@ namespace LyricsView {
         float fadeIn = reveal * alpha;
         int hovered = -1;
         int clicked = -1;
-        float toggleX = x + w - TOGGLE;
-        float toggleY = y + h - TOGGLE - 4.0f;
-        bool toggleShown = Lyrics::translated();
-        float volumeY = toggleShown ? toggleY - TOGGLE - TOGGLE_GAP : toggleY;
-        float panelX = toggleX - VOLUME_GAP - VOLUME_W;
-        bool onToggle = (toggleShown && NewUi::rawHit(toggleX, toggleY, TOGGLE, TOGGLE)) ||
-                NewUi::rawHit(toggleX, volumeY, TOGGLE, TOGGLE) ||
-                ((volumeOpen || volumeDrag) && NewUi::rawHit(panelX, volumeY, VOLUME_W, TOGGLE));
         UiRender::scissor(x - PAD_X, y, w + PAD_X * 2.0f, h);
         for (size_t i = 0; i < items.size(); i++) {
             Item& item = items[i];
